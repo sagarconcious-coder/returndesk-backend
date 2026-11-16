@@ -1,5 +1,6 @@
 import { registerPickupLocation } from "../../common/services/shiprocket.service.js";
 import { updateDealerShiprocketPickupLocation } from "../dealers/dealer.repository.js";
+import { addressProblems, normalizeIndianMobile } from "../../common/utils/address.util.js";
 
 /////////////////////////////////////////////// 1) Resolves the pickup address to use for an RMA:
 // the (dealer's registered profile address)(or the custom address entered for this RMA)
@@ -59,3 +60,25 @@ export const resolveShiprocketPickupLocation = async (dealer, rma, address) => {
 
   return pickupLocation;
 };
+
+/////////////////////////////////////////////// 2) Pre-flight check before sending an address to Shiprocket.
+// Fails fast with a message that says *whose* data to fix, instead of a raw courier error.
+// Returns a copy of the address with the phone normalised to 10 digits.
+export const assertShippableAddress = (address, { source }) => {
+  const problems = addressProblems(address);
+  if (problems.length) {
+    const fix = {
+      profile: "Ask the dealer to correct their profile address/phone, then retry.",
+      rma: "This RMA's custom pickup address is incomplete; the dealer's phone comes from their profile.",
+      return: "Edit the return address (or the dealer's profile) and retry.",
+    }[source];
+    const error = new Error(`Address can't be used for shipping: ${problems.join("; ")}. ${fix}`);
+    error.statusCode = 400;
+    throw error;
+  }
+  return { ...address, phone: normalizeIndianMobile(address.phone) };
+};
+
+// Message to store / show for a failed Shiprocket step: our own 4xx messages as-is,
+// courier errors flattened into readable text.
+export const shippingErrorMessage = (error, describe) => (error.statusCode ? error.message : describe(error));

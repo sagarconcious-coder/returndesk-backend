@@ -25,6 +25,7 @@ import { getShipmentsByRmaIdWithHistory } from "../shipments/shipment.service.js
 import { getRepairsByRmaIds } from "../repairs/repair.repository.js";
 import { getShipmentsByRmaIds } from "../shipments/shipment.repository.js";
 import { resolvePickupAddress } from "../shipments/shipment-address.helper.js";
+import { assertValidAddress, addressProblems } from "../../common/utils/address.util.js";
 
 import { serializeRmaDetail, serializeRmaSummary, deriveStatusLabel } from "./rma.serializer.js";
 
@@ -94,6 +95,23 @@ export const createRma = async (dealer_id, rmaData) => {
       error.statusCode = 400;
       throw error;
     }
+    assertValidAddress(
+      { address_line1: pickup_address_line1, city: pickup_city, state: pickup_state, pincode: pickup_pincode },
+      { fields: ["address_line1", "city", "state", "pincode"], label: "pickup" },
+    );
+  }
+
+  ///////////////// 3a. The courier needs a shippable pickup address + the dealer's phone. Catch a
+  ///////////////// broken profile now, not later as a failed pickup the dealer can't see.
+  const profileFields = pickup_same_as_profile ? ["address_line1", "city", "state", "pincode", "phone"] : ["phone"];
+  const profileProblems = addressProblems({ ...dealer, phone: dealer.mobile }, { fields: profileFields });
+  if (profileProblems.length) {
+    const error = new Error(
+      `Please update your profile before raising an RMA: ${profileProblems.join("; ")}` +
+        (pickup_same_as_profile ? " — or enter a different pickup address." : ""),
+    );
+    error.statusCode = 400;
+    throw error;
   }
   ///////////////// 3b. One open RMA per unit — checked here (before touching S3) and again under a lock below
   await assertNoOpenRma(registeredSerial, dealer_id);

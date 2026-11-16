@@ -5,7 +5,11 @@ import {
 } from "../../common/constants/status.constants.js";
 import * as shipmentRepo from "./shipment.repository.js";
 import { getRmaByIdOrNumber, getRmaById } from "../rmas/rma.repository.js";
-import { resolveReturnAddress } from "./shipment-address.helper.js";
+import {
+  resolveReturnAddress,
+  assertShippableAddress,
+  shippingErrorMessage,
+} from "./shipment-address.helper.js";
 import { resolveWarehousePickupLocation } from "./warehouse-address.helper.js";
 import {
   getRepairByRmaId,
@@ -17,8 +21,10 @@ import { serializeShipment } from "../rmas/rma.serializer.js";
 import {
   createOrder as createShiprocketOrder,
   assignAwb,
+  describeShiprocketError,
 } from "../../common/services/shiprocket.service.js";
 import logger from "../../config/logger.js";
+import { assertValidAddress } from "../../common/utils/address.util.js";
 import pool from "../../config/db.js";
 
 // A) getAllShipments(status, direction) — admin list view
@@ -59,6 +65,19 @@ export const createShipment = async (rma_id, direction, returnAddress = {}) => {
     }
   }
 
+  // A manually entered return address must be shippable before we create anything
+  if (direction === SHIPMENT_DIRECTION.OUTBOUND && returnAddress.return_address_same_as_pickup === false) {
+    assertValidAddress(
+      {
+        address_line1: returnAddress.return_address_line1,
+        city: returnAddress.return_address_city,
+        state: returnAddress.return_address_state,
+        pincode: returnAddress.return_address_pincode,
+      },
+      { fields: ["address_line1", "city", "state", "pincode"], label: "return" },
+    );
+  }
+
   const existingShipment = await shipmentRepo.getActiveShipmentByRmaId(
     rma.id,
     direction,
@@ -95,8 +114,7 @@ export const createShipment = async (rma_id, direction, returnAddress = {}) => {
     try {
       await createOutboundOrder(rma, shipment);
     } catch (error) {
-      const message =
-        error.response?.data?.message || error.message || "Shiprocket request failed";
+      const message = shippingErrorMessage(error, describeShiprocketError);
       logger.error(
         `Shiprocket outbound order creation failed for shipment ${shipment.id}: ${message}`,
       );
@@ -116,7 +134,7 @@ export const createShipment = async (rma_id, direction, returnAddress = {}) => {
 // whether to swallow it, same split as pickup.service.js's inbound path).
 const createOutboundOrder = async (rma, shipment) => {
   const dealer = await getDealerById(rma.dealer_id);
-  const address = resolveReturnAddress(dealer, rma, shipment);
+  const address = assertShippableAddress(resolveReturnAddress(dealer, rma, shipment), { source: "return" });
   const pickupLocation = await resolveWarehousePickupLocation();
   const order = await createShiprocketOrder({
     pickup_location: pickupLocation,
@@ -190,10 +208,11 @@ export const retryOutboundShipment = async (shipment_id) => {
     try {
       await createOutboundOrder(rma, shipment);
     } catch (error) {
-      const message =
-        error.response?.data?.message || error.message || "Shiprocket request failed";
+      const message = shippingErrorMessage(error, describeShiprocketError);
       await shipmentRepo.setShipmentPickupError(shipment.id, message).catch(() => {});
-      throw error;
+      const surfaced = new Error(message);
+      surfaced.statusCode = error.statusCode || 502;
+      throw surfaced;
     }
   }
 

@@ -5,6 +5,7 @@ import { DEALER_STATUS, OTP_PURPOSE } from "../../common/constants/status.consta
 import { generateOtp, getOtpExpiry, verifyOtpHash, hashOtp } from "../../common/utils/otp.util.js";
 import { sendOtpEmail, sendPasswordResetOtpEmail } from "../../common/utils/email.utils.js";
 import { assertValidNewPassword } from "../../common/utils/password.util.js";
+import { assertValidAddress, normalizeIndianMobile } from "../../common/utils/address.util.js";
 import {
   createOtp,
   getPendingOtp,
@@ -132,12 +133,16 @@ export const registerDealer = async (token, data) => {
     throw error;
   }
   assertValidNewPassword(data.password, "password");
+  // The registered address is the default pickup address for every RMA — it must be shippable
+  assertValidAddress({ ...data, phone: data.mobile });
   const hashedPassword = await bcrypt.hash(data.password, 10);
   // 4. Create dealer (email comes from verified token, not request body)
 
   try {
     const dealer = await createDealer({
       ...data,
+      mobile: normalizeIndianMobile(data.mobile),
+      pincode: String(data.pincode).trim(),
       email: decoded.email,
       password: hashedPassword,
     });
@@ -245,10 +250,16 @@ export const getMyProfile = async (dealer_id) => {
 /////////////////////////////////////////////////////////////////////////////////////// updateMyProfile(dealer_id, data)
 // → dealer edits their own name/mobile/business info; email and gst_number are not editable here
 export const updateMyProfile = async (dealer_id, data) => {
-  const { mobile, business_name, address_line1, city, state, pincode } = data;
+  const { business_name, address_line1, city, state, pincode } = data;
   // The profile API returns the dealer's name as `name` (see serializeProfile), so accept it
   // back under that key too — otherwise edits from the profile page are silently dropped.
   const full_name = data.full_name ?? data.name;
+
+  // Validate only the fields being changed (null/undefined = keep current value)
+  const provided = { address_line1, city, state, pincode, phone: data.mobile };
+  const fields = Object.keys(provided).filter((k) => provided[k] !== undefined && provided[k] !== null);
+  assertValidAddress(provided, { fields });
+  const mobile = data.mobile === undefined || data.mobile === null ? undefined : normalizeIndianMobile(data.mobile);
   const dealer = await updateDealerProfileInRepo(dealer_id, {
     full_name,
     mobile,

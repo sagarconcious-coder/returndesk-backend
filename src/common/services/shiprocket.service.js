@@ -67,6 +67,25 @@ const getToken = async () => {
 //   };
 // };
 
+// Turns a Shiprocket/axios error into one readable sentence.
+// Shiprocket validation errors come back as { message: { field: ["msg", ...] } } or
+// { errors: { field: [...] } } — flatten those instead of showing raw JSON to admins.
+export const describeShiprocketError = (error, fallback = "Shiprocket request failed") => {
+  const data = error?.response?.data;
+  const flatten = (v) =>
+    typeof v === "string"
+      ? [v]
+      : Array.isArray(v)
+        ? v.flatMap(flatten)
+        : v && typeof v === "object"
+          ? Object.values(v).flatMap(flatten)
+          : [];
+  const parts = [...flatten(data?.message), ...flatten(data?.errors)].map((m) => m.trim()).filter(Boolean);
+  if (parts.length) return [...new Set(parts)].join(" ");
+  if (typeof data === "string" && data.trim() && data.length < 300) return data.trim();
+  return error?.message || fallback;
+};
+
 // Registers a pickup address as a Shiprocket pickup location.
 // address: { name, email, phone, address_line1, city, state, pincode }
 // Returns the registered pickup_location nickname to reuse on future INBOUND orders.
@@ -215,10 +234,7 @@ export const assignAwb = async (shipment_id) => {
       { headers: { Authorization: `Bearer ${token}` } },
     );
   } catch (error) {
-    const message =
-      error.response?.data?.message ||
-      error.response?.data?.awb_assign_error ||
-      error.message;
+    const message = error.response?.data?.awb_assign_error || describeShiprocketError(error);
     logger.error(
       `Shiprocket courier/assign/awb failed: ${JSON.stringify(error.response?.data || error.message)}`,
     );
@@ -228,8 +244,8 @@ export const assignAwb = async (shipment_id) => {
   const awb_code = awbRes.data?.response?.data?.awb_code || null;
   if (!awb_code) {
     const message =
-      awbRes.data?.message ||
       awbRes.data?.response?.data?.awb_assign_error ||
+      (awbRes.data?.message && describeShiprocketError({ response: { data: awbRes.data } })) ||
       "Shiprocket did not assign a courier/AWB";
     logger.warn(
       `Shiprocket assign/awb returned no AWB for shipment ${shipment_id}: ${JSON.stringify(awbRes.data)}`,

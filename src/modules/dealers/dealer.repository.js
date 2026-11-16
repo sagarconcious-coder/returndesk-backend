@@ -137,6 +137,16 @@ export const updateDealerProfile = async (id, fields) => {
          city = COALESCE($5,city),
          state = COALESCE($6,state), 
          pincode=COALESCE($7,pincode),
+         -- the cached Shiprocket pickup location was registered with the old address/contact;
+         -- drop it when any of those change so the next pickup registers the new one
+         shiprocket_pickup_location = CASE
+           WHEN COALESCE($1, full_name) IS DISTINCT FROM full_name
+             OR COALESCE($2, mobile) IS DISTINCT FROM mobile
+             OR COALESCE($4, address_line1) IS DISTINCT FROM address_line1
+             OR COALESCE($5, city) IS DISTINCT FROM city
+             OR COALESCE($6, state) IS DISTINCT FROM state
+             OR COALESCE($7, pincode) IS DISTINCT FROM pincode
+           THEN NULL ELSE shiprocket_pickup_location END,
          updated_at = NOW()
      WHERE id = $8
      RETURNING id, full_name, mobile, email, business_name, address_line1, city, state, pincode, gst_number, status, created_at, updated_at`,

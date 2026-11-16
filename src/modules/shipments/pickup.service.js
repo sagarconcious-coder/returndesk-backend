@@ -14,12 +14,15 @@ import { getDealerById } from "../dealers/dealer.repository.js";
 import {
   resolvePickupAddress,
   resolveShiprocketPickupLocation,
+  assertShippableAddress,
+  shippingErrorMessage,
 } from "./shipment-address.helper.js";
 import { getWarehouseAddress } from "./warehouse-address.helper.js";
 import {
   createOrder as createShiprocketOrder,
   assignAwb,
   cancelOrder as cancelShiprocketOrder,
+  describeShiprocketError,
 } from "../../common/services/shiprocket.service.js";
 import { updateShipmentStatus } from "./shipment.service.js";
 import logger from "../../config/logger.js";
@@ -160,10 +163,11 @@ export const retryPickupForShipment = async (shipment_id) => {
     try {
       await createInboundOrder(rma, shipment);
     } catch (error) {
-      const message =
-        error.response?.data?.message || error.message || "Shiprocket request failed";
+      const message = shippingErrorMessage(error, describeShiprocketError);
       await setShipmentPickupError(shipment.id, message).catch(() => {});
-      throw error;
+      const surfaced = new Error(message);
+      surfaced.statusCode = error.statusCode || 502; // courier-side failure → 502, not a generic 500
+      throw surfaced;
     }
   }
 
@@ -206,8 +210,7 @@ export const cancelPickupForShipment = async (shipment_id) => {
     try {
       await cancelShiprocketOrder(shipment.shiprocket_order_id);
     } catch (error) {
-      const message =
-        error.response?.data?.message || error.message || "Shiprocket cancel request failed";
+      const message = describeShiprocketError(error, "Shiprocket cancel request failed");
       const wrapped = new Error(`Failed to cancel Shiprocket order: ${message}`);
       wrapped.statusCode = 502;
       throw wrapped;
@@ -229,7 +232,9 @@ export const cancelPickupForShipment = async (shipment_id) => {
 // decide whether to swallow (best-effort batch) or surface (explicit retry).
 const createInboundOrder = async (rma, shipment) => {
   const dealer = await getDealerById(rma.dealer_id);
-  const address = resolvePickupAddress(dealer, rma);
+  const address = assertShippableAddress(resolvePickupAddress(dealer, rma), {
+    source: rma.pickup_same_as_profile ? "profile" : "rma",
+  });
   const pickupLocation = await resolveShiprocketPickupLocation(dealer, rma, address);
 
   const order = await createShiprocketOrder({
@@ -282,8 +287,7 @@ const createInboundOrdersForBatch = async (pickupRequest, shipments) => {
       logger.error(
         `Shiprocket inbound order creation failed for RMA ${rma.rma_number} (pickup request ${pickupRequest.id}): ${error.message}`,
       );
-      const message =
-        error.response?.data?.message || error.message || "Shiprocket request failed";
+      const message = shippingErrorMessage(error, describeShiprocketError);
       await setShipmentPickupError(shipment.id, message).catch(() => {});
     }
   }
