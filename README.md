@@ -19,6 +19,16 @@ npm test                        # unit tests (node:test)
 
 ## Production deployment (VPS + PM2 + Nginx, managed Postgres, frontend on Vercel)
 
+| Piece | Where | Domain |
+| --- | --- | --- |
+| Frontend (Next.js) | Vercel | `support-charger.aeidth.com` |
+| API + Socket.io | VPS (PM2 + Nginx) | `api.support-charger.aeidth.com` |
+| PostgreSQL | managed provider | — |
+
+**DNS (at the aeidth.com DNS provider):**
+- `support-charger` → CNAME to the target Vercel shows when you add the domain (usually `cname.vercel-dns.com`)
+- `api.support-charger` → A record to the VPS public IP
+
 ### 1. One-time server setup (Ubuntu)
 
 ```bash
@@ -60,10 +70,9 @@ Keep it at **one instance** — Socket.io rooms and rate-limit counters are in m
 
 ```bash
 sudo cp deploy/nginx/returndesk-api.conf /etc/nginx/sites-available/returndesk-api
-sudo sed -i 's/api.example.com/api.yourdomain.com/' /etc/nginx/sites-available/returndesk-api
 sudo ln -s /etc/nginx/sites-available/returndesk-api /etc/nginx/sites-enabled/
 sudo nginx -t && sudo systemctl reload nginx
-sudo apt-get install -y certbot python3-certbot-nginx && sudo certbot --nginx -d api.yourdomain.com
+sudo apt-get install -y certbot python3-certbot-nginx && sudo certbot --nginx -d api.support-charger.aeidth.com
 ```
 
 Set `TRUST_PROXY=1` in `.env` (Nginx is one proxy hop) and `pm2 reload returndesk-api`.
@@ -82,13 +91,13 @@ Firewall: only 22/80/443 open — the API port (5000) should not be reachable fr
 ### 6. Shiprocket webhook
 
 In Shiprocket → Settings → API → Webhooks, set the tracking webhook URL to
-`https://api.yourdomain.com/api/admin/shipments/webhook/shiprocket` with header
+`https://api.support-charger.aeidth.com/api/admin/shipments/webhook/shiprocket` with header
 `x-webhook-secret: <SHIPROCKET_WEBHOOK_SECRET>`.
 
 ### 7. Frontend (Vercel)
 
 - Import the `returndesk-frontend` repo in Vercel, framework preset Next.js.
-- Environment variable: `NEXT_PUBLIC_API_URL=https://api.yourdomain.com/api` (rebuild after changing it).
+- Environment variable: `NEXT_PUBLIC_API_URL=https://api.support-charger.aeidth.com/api` (rebuild after changing it).
 - Add the Vercel/app domain to the API's `ALLOWED_ORIGINS` (comma-separated) and to the bucket CORS.
 
 ### Updating a running server
