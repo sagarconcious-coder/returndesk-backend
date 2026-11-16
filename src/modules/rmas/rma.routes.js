@@ -9,7 +9,6 @@ import {
   getRmasByDealerIdController,
   getRmaShipmentsController,
   getRmaRepairController,
-  getShippingEstimateForDealerController,
 } from "./rma.controller.js";
 
 const router = express.Router();
@@ -22,12 +21,14 @@ router.get(
   requireDealer,
   getRmasByDealerIdController,
 );
-router.get(
-  "/shipping-estimate",
-  authenticate,
-  requireDealer,
-  getShippingEstimateForDealerController,
-);
+
+// TODO : Keep it might need in future
+// router.get(
+//   "/shipping-estimate",
+//   authenticate,
+//   requireDealer,
+//   getShippingEstimateForDealerController,
+// );
 
 router.get(
   "/:id/shipments",
@@ -35,12 +36,7 @@ router.get(
   requireDealer,
   getRmaShipmentsController,
 );
-router.get(
-  "/:id/repair",
-  authenticate,
-  requireDealer,
-  getRmaRepairController,
-);
+router.get("/:id/repair", authenticate, requireDealer, getRmaRepairController);
 router.get("/:id", authenticate, requireDealer, getRmaByIdController);
 
 export default router;

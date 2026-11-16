@@ -33,7 +33,6 @@ export const rmaSchema = {
     product_name: { type: "VARCHAR(255)", required: true },
     issue_type: { type: "VARCHAR(50)" },
     issue_description: { type: "TEXT", required: true },
-    purchase_date: { type: "DATE" },
     warranty_status: {
       type: "VARCHAR(20)",
       enum: Object.values(WARRANTY_STATUS),
@@ -65,26 +64,4 @@ export const rmaAttachmentSchema = {
     kind: { type: "VARCHAR(20)", default: "file", enum: ["file", "audio"] },
     created_at: { type: "TIMESTAMPTZ", default: "NOW()" },
   },
-};
-
-//////////////////////////////////////// Just for request validation (not a real schema)
-export const createRmaSchema = {
-  dealer_id: { type: "string", required: true },
-  product_serial: { type: "string", required: true },
-  product_name: { type: "string", required: true },
-  issue_type: { type: "string", required: false },
-  issue_description: { type: "string", required: true },
-  purchase_date: { type: "string", required: false },
-  warranty_status: {
-    type: "string",
-    required: false,
-    enum: Object.values(WARRANTY_STATUS),
-  },
-  warranty_expiry: { type: "string", required: false },
-  attachments: { type: "array", required: false },
-  pickup_same_as_profile: { type: "boolean", required: false },
-  pickup_address_line1: { type: "string", required: false },
-  pickup_city: { type: "string", required: false },
-  pickup_state: { type: "string", required: false },
-  pickup_pincode: { type: "string", required: false },
 };

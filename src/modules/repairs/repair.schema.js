@@ -29,19 +29,3 @@ export const repairSchema = {
     updated_at: { type: "TIMESTAMPTZ", default: "NOW()" },
   },
 };
-
-//////////////////////////////////////// Just for request validation (not a real schema)
-export const startRepairSchema = {
-  technician_name: { type: "string", required: false },
-};
-
-export const updateRepairSchema = {
-  technician_name: { type: "string", required: false },
-  diagnosis: { type: "string", required: false },
-  parts_used: { type: "string", required: false },
-  repair_notes: { type: "string", required: false },
-};
-
-export const completeRepairSchema = {
-  repair_notes: { type: "string", required: false },
-};

@@ -36,27 +36,3 @@ export const shipmentSchema = {
     updated_at: { type: "TIMESTAMPTZ", default: "NOW()" },
   },
 };
-
-//////////////////////////////////////// Just for request validation (not a real schema)
-export const createShipmentSchema = {
-  direction: {
-    type: "string",
-    required: true,
-    enum: Object.values(SHIPMENT_DIRECTION),
-  },
-  return_address_same_as_pickup: { type: "boolean", required: false },
-  return_address_line1: { type: "string", required: false },
-  return_address_city: { type: "string", required: false },
-  return_address_state: { type: "string", required: false },
-  return_address_pincode: { type: "string", required: false },
-};
-
-export const updateShipmentSchema = {
-  carrier: { type: "string", required: false },
-  tracking_number: { type: "string", required: false },
-  status: {
-    type: "string",
-    required: false,
-    enum: Object.values(SHIPMENT_STATUS),
-  },
-};

@@ -22,6 +22,13 @@ export const getRepairByRmaId = async (rma_id, client = pool) => {
   return result.rows[0];
 };
 
+/////////////////////// GET REPAIRS FOR MANY RMAs in one query (list views — avoids one query per RMA)
+export const getRepairsByRmaIds = async (rma_ids, client = pool) => {
+  if (!rma_ids.length) return [];
+  const result = await client.query(`SELECT * FROM repairs WHERE rma_id = ANY($1::uuid[])`, [rma_ids]);
+  return result.rows;
+};
+
 /////////////////////// GET ALL REPAIRS (admin list), optionally filtered by status
 export const getAllRepairs = async (status = null) => {
   const params = [];

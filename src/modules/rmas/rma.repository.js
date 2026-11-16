@@ -7,7 +7,6 @@ export const createRma = async (data, client = pool) => {
     product_name,
     issue_type,
     issue_description,
-    purchase_date,
     warranty_status,
     warranty_expiry,
     pickup_same_as_profile,
@@ -19,17 +18,16 @@ export const createRma = async (data, client = pool) => {
   const result = await client.query(
     `INSERT INTO rmas (
        dealer_id, product_serial, product_name, issue_type,
-       issue_description, purchase_date, warranty_status, warranty_expiry,
+       issue_description, warranty_status, warranty_expiry,
        pickup_same_as_profile, pickup_address_line1, pickup_city, pickup_state, pickup_pincode
      )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING *`,
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *`,
     [
       dealer_id,
       product_serial,
       product_name,
       issue_type,
       issue_description,
-      purchase_date,
       warranty_status,
       warranty_expiry,
       pickup_same_as_profile ?? true,
@@ -64,28 +62,20 @@ export const getRmaById = async (id) => {
 };
 
 export const getRmaAttachments = async (rma_id) => {
-  const result = await pool.query(
-    `SELECT * FROM rma_attachments WHERE rma_id = $1 ORDER BY created_at ASC`,
-    [rma_id],
-  );
+  const result = await pool.query(`SELECT * FROM rma_attachments WHERE rma_id = $1 ORDER BY created_at ASC`, [rma_id]);
   return result.rows;
 };
 
 export const getRmaByNumber = async (rma_number) => {
-  const result = await pool.query(`SELECT * FROM rmas WHERE rma_number = $1`, [
-    rma_number,
-  ]);
+  const result = await pool.query(`SELECT * FROM rmas WHERE rma_number = $1`, [rma_number]);
   return result.rows[0];
 };
 
-const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Accepts either the UUID id or the human-readable rma_number (e.g. "RMA-2026-000123")
 export const getRmaByIdOrNumber = async (identifier) => {
-  return UUID_RE.test(identifier)
-    ? getRmaById(identifier)
-    : getRmaByNumber(identifier);
+  return UUID_RE.test(identifier) ? getRmaById(identifier) : getRmaByNumber(identifier);
 };
 
 export const getRmasByDealerId = async (dealer_id, status = null) => {
@@ -101,10 +91,10 @@ export const getRmasByDealerId = async (dealer_id, status = null) => {
 };
 
 export const getRecentRmasByDealerId = async (dealer_id, limit) => {
-  const result = await pool.query(
-    `SELECT * FROM rmas WHERE dealer_id = $1 ORDER BY created_at DESC LIMIT $2`,
-    [dealer_id, limit],
-  );
+  const result = await pool.query(`SELECT * FROM rmas WHERE dealer_id = $1 ORDER BY created_at DESC LIMIT $2`, [
+    dealer_id,
+    limit,
+  ]);
   return result.rows;
 };
 

@@ -35,11 +35,22 @@ export const deriveStatusLabel = (rma, repair, shipments) => {
   if (inbound?.status === SHIPMENT_STATUS.IN_TRANSIT) return "In Transit";
   if (inbound?.status === SHIPMENT_STATUS.PICKED_UP) return "Picked Up";
   if (inbound?.status === SHIPMENT_STATUS.FAILED_DELIVERY)
-    return "Delivery Failed";
+    return "Failed Delivery";
   if (inbound?.status === SHIPMENT_STATUS.SCHEDULED) return "Pickup Scheduled";
   if (inbound) return "Pending Pickup";
 
   return "Approved";
+};
+
+// For DATE columns ("YYYY-MM-DD") — no time part, no timezone shift
+const formatDateOnly = (date) => {
+  if (!date) return null;
+  return new Date(`${String(date).slice(0, 10)}T00:00:00Z`).toLocaleDateString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  });
 };
 
 const formatDate = (date) => {
@@ -75,6 +86,7 @@ export const serializeShipment = (shipment, rma_number) => ({
   courier: shipment.carrier,
   tracking: shipment.tracking_number,
   status: shipmentStatusLabel(shipment.status),
+  raw_status: shipment.status, // enum value, for admin edit forms
   shipped_on: formatDate(shipment.shipped_at),
   eta: formatDate(shipment.delivered_at),
   direction: shipment.direction,
@@ -83,6 +95,10 @@ export const serializeShipment = (shipment, rma_number) => ({
   pickup_error: shipment.pickup_error,
   needs_pickup_retry:
     shipment.status === SHIPMENT_STATUS.NOT_SHIPPED && !shipment.awb_code,
+  // mirrors CANCELLABLE_STATUSES in pickup.service.js — only inbound pickups not yet collected
+  can_cancel_pickup:
+    shipment.direction === SHIPMENT_DIRECTION.INBOUND &&
+    [SHIPMENT_STATUS.NOT_SHIPPED, SHIPMENT_STATUS.SCHEDULED].includes(shipment.status),
   return_address_same_as_pickup: shipment.return_address_same_as_pickup,
   return_address_line1: shipment.return_address_line1,
   return_address_city: shipment.return_address_city,
@@ -221,10 +237,11 @@ export const serializeRmaDetail = (
   status: deriveStatusLabel(rma, repair, shipments),
   product: rma.product_name,
   serial_number: rma.product_serial,
-  purchase_date: rma.purchase_date ? formatDate(rma.purchase_date) : null,
   warranty_status: rma.warranty_status,
+  warranty_expiry: formatDateOnly(rma.warranty_expiry),
   issue_type: rma.issue_type,
   issue_description: rma.issue_description,
+  rejection_reason: rma.status === RMA_STATUS.REJECTED ? rma.rejection_reason : null,
   created_at: formatDate(rma.created_at),
   updated_at: formatDate(rma.updated_at),
   status_history: buildStatusHistory(rma, repair, shipments),

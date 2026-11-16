@@ -101,6 +101,16 @@ export const getShipmentsByRmaId = async (rma_id) => {
   return result.rows;
 };
 
+//////////////////////////////////////// 2a) GET SHIPMENTS FOR MANY RMAs in one query (list views)
+export const getShipmentsByRmaIds = async (rma_ids) => {
+  if (!rma_ids.length) return [];
+  const result = await pool.query(
+    `SELECT * FROM rma_shipments WHERE rma_id = ANY($1::uuid[]) ORDER BY created_at DESC`,
+    [rma_ids],
+  );
+  return result.rows;
+};
+
 //////////////////////////////////////// 2b) GET ALL SHIPMENTS FOR A DEALER (joined via rmas)
 export const getShipmentsByDealerId = async (dealer_id) => {
   const result = await pool.query(

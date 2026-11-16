@@ -9,7 +9,6 @@ import {
   rejectRma,
   getDashboardStats,
   getRecentRmas,
-  getShippingEstimateForDealer,
 } from "./rma.service.js";
 import { getShipmentsByRmaId } from "../shipments/shipment.service.js";
 import { getRepairByRmaId } from "../repairs/repair.service.js";
@@ -18,14 +17,11 @@ import { getRepairByRmaId } from "../repairs/repair.service.js";
 export const createRmaController = async (req, res, next) => {
   const dealer_id = req.user?.dealerId || req.user?.dealer_id;
   try {
+    // product_name is intentionally not read from the body — the service takes it from the products registry
     const {
       product_serial,
-      product_name,
       issue_type,
       issue_description,
-      purchase_date,
-      warranty_status,
-      warranty_expiry,
       attachments,
       pickup_same_as_profile,
       pickup_address_line1,
@@ -35,12 +31,8 @@ export const createRmaController = async (req, res, next) => {
     } = req.body;
     const rma = await createRma(dealer_id, {
       product_serial,
-      product_name,
       issue_type,
       issue_description,
-      purchase_date,
-      warranty_status,
-      warranty_expiry,
       attachments,
       pickup_same_as_profile,
       pickup_address_line1,
@@ -174,21 +166,21 @@ export const rejectRmaController = async (req, res, next) => {
 
 //////////////////////////////////////// GET SHIPPING ESTIMATES
 // GET /api/rmas/shipping-estimate
+// TODO : keep this , might need in future
+// export const getShippingEstimateForDealerController = async (
+//   req,
+//   res,
+//   next,
+// ) => {
+//   try {
+//     const dealer_id = req.user?.dealerId || req.user?.dealer_id;
+//     console.log(dealer_id);
 
-export const getShippingEstimateForDealerController = async (
-  req,
-  res,
-  next,
-) => {
-  try {
-    const dealer_id = req.user?.dealerId || req.user?.dealer_id;
-    console.log(dealer_id);
+//     const estimate = await getShippingEstimateForDealer(dealer_id);
+//     console.log(estimate);
 
-    const estimate = await getShippingEstimateForDealer(dealer_id);
-    console.log(estimate);
-
-    successResponse(res, estimate, "Shipping estimate fetched successfully");
-  } catch (error) {
-    next(error);
-  }
-};
+//     successResponse(res, estimate, "Shipping estimate fetched successfully");
+//   } catch (error) {
+//     next(error);
+//   }
+// };
