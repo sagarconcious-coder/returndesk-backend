@@ -1,15 +1,10 @@
 import jwt from "jsonwebtoken";
 import logger from "../../config/logger.js";
 import bcrypt from "bcrypt";
-import {
-  DEALER_STATUS,
-  OTP_PURPOSE,
-} from "../../common/constants/status.constants.js";
-import { generateOtp, getOtpExpiry } from "../../common/utils/otp.util.js";
-import {
-  sendOtpEmail,
-  sendPasswordResetOtpEmail,
-} from "../../common/utils/email.utils.js";
+import { DEALER_STATUS, OTP_PURPOSE } from "../../common/constants/status.constants.js";
+import { generateOtp, getOtpExpiry, verifyOtpHash, hashOtp } from "../../common/utils/otp.util.js";
+import { sendOtpEmail, sendPasswordResetOtpEmail } from "../../common/utils/email.utils.js";
+import { assertValidNewPassword } from "../../common/utils/password.util.js";
 import {
   createOtp,
   getPendingOtp,
@@ -43,14 +38,11 @@ export const requestOtp = async (email) => {
   // 1 b)
   const existingOtp = await getLatestOtp(email);
   if (existingOtp) {
-    const secondsSinceLastSend =
-      (Date.now() - new Date(existingOtp.created_at).getTime()) / 1000;
+    const secondsSinceLastSend = (Date.now() - new Date(existingOtp.last_sent_at).getTime()) / 1000;
     const cooldown = OTP_RESEND_COOLDOWN_SECONDS;
     if (secondsSinceLastSend < cooldown) {
       const waitseconds = Math.ceil(cooldown - secondsSinceLastSend);
-      const error = new Error(
-        `Please wait ${waitseconds}s before requesting another OTP`,
-      );
+      const error = new Error(`Please wait ${waitseconds}s before requesting another OTP`);
       error.statusCode = 429;
       error.retryAfter = waitseconds;
       throw error;
@@ -62,7 +54,7 @@ export const requestOtp = async (email) => {
   const expiresAt = getOtpExpiry(10);
 
   // 3. Persist OTP
-  await createOtp(email, otp, expiresAt);
+  await createOtp(email, hashOtp(email, OTP_PURPOSE.REGISTRATION, otp), expiresAt);
 
   try {
     // 4. Log OTP (replace with email integration later)
@@ -91,14 +83,12 @@ export const verifyOtp = async (email, otp) => {
   }
 
   if (otpRecord.attempts >= MAX_OTP_ATTEMPTS) {
-    const error = new Error(
-      "Too many incorrect attempts — please request a new OTP",
-    );
+    const error = new Error("Too many incorrect attempts — please request a new OTP");
     error.statusCode = 429;
     throw error;
   }
 
-  if (otpRecord.otp !== otp) {
+  if (!verifyOtpHash(email, OTP_PURPOSE.REGISTRATION, otp, otpRecord.otp)) {
     await incrementOtpAttempts(otpRecord.id);
     const error = new Error("Invalid or expired OTP");
     error.statusCode = 400;
@@ -109,11 +99,7 @@ export const verifyOtp = async (email, otp) => {
   await markOtpVerified(otpRecord.id);
 
   // 3. Issue a 15-min registration token
-  const token = jwt.sign(
-    { email, purpose: OTP_PURPOSE.REGISTRATION },
-    process.env.JWT_SECRET,
-    { expiresIn: "15m" },
-  );
+  const token = jwt.sign({ email, purpose: OTP_PURPOSE.REGISTRATION }, process.env.JWT_SECRET, { expiresIn: "15m" });
   return { token };
 };
 
@@ -125,9 +111,7 @@ export const registerDealer = async (token, data) => {
   try {
     decoded = jwt.verify(token, process.env.JWT_SECRET);
   } catch {
-    const error = new Error(
-      "Registration session expired, please request a new OTP",
-    );
+    const error = new Error("Registration session expired, please request a new OTP");
 
     error.statusCode = 401;
     throw error;
@@ -147,14 +131,26 @@ export const registerDealer = async (token, data) => {
     error.statusCode = 409;
     throw error;
   }
+  assertValidNewPassword(data.password, "password");
   const hashedPassword = await bcrypt.hash(data.password, 10);
   // 4. Create dealer (email comes from verified token, not request body)
-  const dealer = await createDealer({
-    ...data,
-    email: decoded.email,
-    password: hashedPassword,
-  });
-  return { message: "Registration submitted, pending approval", dealer };
+
+  try {
+    const dealer = await createDealer({
+      ...data,
+      email: decoded.email,
+      password: hashedPassword,
+    });
+    return { message: "Registration submitted, pending approval", dealer };
+  } catch (err) {
+    // Postgres unique_violation — covers the race on email too, and mobile/gst_number
+    if (err.code === "23505") {
+      const error = new Error("Mobile number, email, or GST number already registered");
+      error.statusCode = 409;
+      throw error;
+    }
+    throw err;
+  }
 };
 
 /////////////////////////////////////////////////////////////////////////////////////// D) getDealers(status)
@@ -230,6 +226,7 @@ export const loginDealer = async (email, password) => {
       dealer_id: dealer.id,
       email: dealer.email,
       role: "dealer",
+      tv: dealer.token_version,
     },
     process.env.JWT_SECRET,
     { expiresIn: "7d" },
@@ -248,15 +245,10 @@ export const getMyProfile = async (dealer_id) => {
 /////////////////////////////////////////////////////////////////////////////////////// updateMyProfile(dealer_id, data)
 // → dealer edits their own name/mobile/business info; email and gst_number are not editable here
 export const updateMyProfile = async (dealer_id, data) => {
-  const {
-    full_name,
-    mobile,
-    business_name,
-    address_line1,
-    city,
-    state,
-    pincode,
-  } = data;
+  const { mobile, business_name, address_line1, city, state, pincode } = data;
+  // The profile API returns the dealer's name as `name` (see serializeProfile), so accept it
+  // back under that key too — otherwise edits from the profile page are silently dropped.
+  const full_name = data.full_name ?? data.name;
   const dealer = await updateDealerProfileInRepo(dealer_id, {
     full_name,
     mobile,
@@ -275,11 +267,8 @@ export const updateMyProfile = async (dealer_id, data) => {
 };
 
 /////////////////////////////////////////////////////////////////////////////////////// changeMyPassword(dealer_id, current_password, new_password)
-export const changeMyPassword = async (
-  dealer_id,
-  current_password,
-  new_password,
-) => {
+export const changeMyPassword = async (dealer_id, current_password, new_password) => {
+  assertValidNewPassword(new_password);
   const dealer = await getDealerByIdWithPassword(dealer_id);
   if (!dealer) {
     const error = new Error("Dealer not found");
@@ -322,15 +311,10 @@ export const forgotPassword = async (email) => {
 
   const existingOtp = await getLatestOtp(email, OTP_PURPOSE.PASSWORD_RESET);
   if (existingOtp) {
-    const secondsSinceLastSend =
-      (Date.now() - new Date(existingOtp.created_at).getTime()) / 1000;
+    const secondsSinceLastSend = (Date.now() - new Date(existingOtp.last_sent_at).getTime()) / 1000;
     if (secondsSinceLastSend < OTP_RESEND_COOLDOWN_SECONDS) {
-      const waitseconds = Math.ceil(
-        OTP_RESEND_COOLDOWN_SECONDS - secondsSinceLastSend,
-      );
-      const error = new Error(
-        `Please wait ${waitseconds}s before requesting another OTP`,
-      );
+      const waitseconds = Math.ceil(OTP_RESEND_COOLDOWN_SECONDS - secondsSinceLastSend);
+      const error = new Error(`Please wait ${waitseconds}s before requesting another OTP`);
       error.statusCode = 429;
       error.retryAfter = waitseconds;
       throw error;
@@ -339,7 +323,7 @@ export const forgotPassword = async (email) => {
 
   const otp = generateOtp();
   const expiresAt = getOtpExpiry(10);
-  await createOtp(email, otp, expiresAt, OTP_PURPOSE.PASSWORD_RESET);
+  await createOtp(email, hashOtp(email, OTP_PURPOSE.PASSWORD_RESET, otp), expiresAt, OTP_PURPOSE.PASSWORD_RESET);
 
   try {
     await sendPasswordResetOtpEmail(email, otp);
@@ -356,6 +340,7 @@ export const forgotPassword = async (email) => {
 };
 
 export const resetPassword = async (email, otp, new_password) => {
+  assertValidNewPassword(new_password);
   const otpRecord = await getPendingOtp(email, OTP_PURPOSE.PASSWORD_RESET);
   if (!otpRecord) {
     const error = new Error("Invalid or expired OTP");
@@ -364,13 +349,11 @@ export const resetPassword = async (email, otp, new_password) => {
   }
 
   if (otpRecord.attempts >= MAX_OTP_ATTEMPTS) {
-    const error = new Error(
-      "Too many incorrect attempts- please request a new OTP",
-    );
+    const error = new Error("Too many incorrect attempts- please request a new OTP");
     error.statusCode = 429;
     throw error;
   }
-  if (otpRecord.otp !== otp) {
+  if (!verifyOtpHash(email, OTP_PURPOSE.PASSWORD_RESET, otp, otpRecord.otp)) {
     await incrementOtpAttempts(otpRecord.id);
     const error = new Error("Invalid or expired OTP");
     error.statusCode = 400;

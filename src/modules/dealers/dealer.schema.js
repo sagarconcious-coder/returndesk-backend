@@ -32,13 +32,6 @@ export const otpSchema = {
     expires_at: { type: "TIMESTAMPTZ", required: true },
     verified: { type: "BOOLEAN", default: false },
     created_at: { type: "TIMESTAMPTZ", default: "NOW()" },
+    last_sent_at: { type: "TIMESTAMPTZ", default: "NOW()" },
   },
-};
-
-export const registerDealerSchema = {
-  full_name: { type: "string", required: true },
-  email: { type: "string", required: false },
-  business_name: { type: "string", required: false },
-  business_address: { type: "string", required: false },
-  gst_number: { type: "string", required: false },
 };

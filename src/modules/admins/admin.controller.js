@@ -6,6 +6,9 @@ import {
   deactivateAdmin,
   reactivateAdmin,
   updateAdminRole,
+  changeMyPassword as changeAdminPassword,
+  forgotPassword as forgotAdminPassword,
+  resetPassword as resetAdminPassword,
 } from "./admin.service.js";
 import { successResponse } from "../../common/utils/response.util.js";
 
@@ -105,6 +108,42 @@ export const updateAdminRoleController = async (req, res, next) => {
     }
     const admin = await updateAdminRole(id, role, req.user.admin_id);
     successResponse(res, admin, "Admin role updated");
+  } catch (error) {
+    next(error);
+  }
+};
+
+///////////////////////////////// Change own password (logged-in admin)
+// POST /api/admin/profile/change-password
+export const changeAdminPasswordController = async (req, res, next) => {
+  try {
+    const { current_password, new_password } = req.body;
+    const result = await changeAdminPassword(req.user.admin_id, current_password, new_password);
+    successResponse(res, result, "Password changed successfully");
+  } catch (error) {
+    next(error);
+  }
+};
+
+///////////////////////////////// Forgot password — sends OTP to the admin's email
+// POST /api/admin/forgot-password
+export const forgotAdminPasswordController = async (req, res, next) => {
+  try {
+    const { email } = req.body;
+    const result = await forgotAdminPassword(email);
+    successResponse(res, result, result.message);
+  } catch (error) {
+    next(error);
+  }
+};
+
+///////////////////////////////// Reset password with OTP
+// POST /api/admin/reset-password
+export const resetAdminPasswordController = async (req, res, next) => {
+  try {
+    const { email, otp, new_password } = req.body;
+    const result = await resetAdminPassword(email, otp, new_password);
+    successResponse(res, result, "Password reset successfully");
   } catch (error) {
     next(error);
   }

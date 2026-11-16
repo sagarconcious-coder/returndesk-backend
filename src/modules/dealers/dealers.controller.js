@@ -18,7 +18,6 @@ import {
 // POST /api/dealers/request-otp
 export const requestOtpController = async (req, res, next) => {
   try {
-    console.log("OTP requested................");
     const { email } = req.body;
     const result = await requestOtp(email);
     successResponse(res, result, "OTP sent");

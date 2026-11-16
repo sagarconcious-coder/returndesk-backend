@@ -1,7 +1,24 @@
 import jwt from "jsonwebtoken";
-import { getAdminById } from "../../modules/admins/admin.repository.js";
-import { getDealerById } from "../../modules/dealers/dealer.repository.js";
+import { getAdminAuthState } from "../../modules/admins/admin.repository.js";
+import { getDealerAuthState } from "../../modules/dealers/dealer.repository.js";
 import { ADMIN_STATUS, DEALER_STATUS } from "../constants/status.constants.js";
+
+//////////////////////////////////////// 0) Shared account re-check (HTTP middleware + Socket.io handshake)
+// Returns the decoded payload (with the admin role refreshed from the DB) if the
+// account still exists, is ACTIVE and the token's version is current; otherwise null.
+export const resolveActiveUser = async (decoded) => {
+  if (decoded.role === "admin" || decoded.role === "super_admin") {
+    const admin = await getAdminAuthState(decoded.admin_id);
+    if (!admin || admin.status !== ADMIN_STATUS.ACTIVE || (decoded.tv ?? 0) !== admin.token_version) return null;
+    return { ...decoded, role: admin.role.toLowerCase() };
+  }
+  if (decoded.role === "dealer") {
+    const dealer = await getDealerAuthState(decoded.dealer_id);
+    if (!dealer || dealer.status !== DEALER_STATUS.ACTIVE || (decoded.tv ?? 0) !== dealer.token_version) return null;
+    return decoded;
+  }
+  return null; // e.g. a registration token (purpose claim, no role) is not a login session
+};
 
 //////////////////////////////////////// 1) Authenticate function
 // grab token, verify it, re-check the account is still active, and add it to req.user.
@@ -13,9 +30,7 @@ export const authenticate = async (req, res, next) => {
   const authHeader = req.headers.authorization;
 
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
-    return res
-      .status(401)
-      .json({ success: false, message: "Unauthorized: No token provided" });
+    return res.status(401).json({ success: false, message: "Unauthorized: No token provided" });
   }
 
   const token = authHeader.split(" ")[1];
@@ -31,24 +46,14 @@ export const authenticate = async (req, res, next) => {
   }
 
   try {
-    if (decoded.role === "admin" || decoded.role === "super_admin") {
-      const admin = await getAdminById(decoded.admin_id);
-      if (!admin || admin.status !== ADMIN_STATUS.ACTIVE) {
-        return res.status(401).json({
-          success: false,
-          message: "Unauthorized: Account is no longer active",
-        });
-      }
-    } else if (decoded.role === "dealer") {
-      const dealer = await getDealerById(decoded.dealer_id);
-      if (!dealer || dealer.status !== DEALER_STATUS.ACTIVE) {
-        return res.status(401).json({
-          success: false,
-          message: "Unauthorized: Account is no longer active",
-        });
-      }
+    const user = await resolveActiveUser(decoded);
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        message: "Unauthorized: Account is no longer active",
+      });
     }
-    req.user = decoded;
+    req.user = user;
     next();
   } catch (error) {
     next(error);
@@ -57,18 +62,14 @@ export const authenticate = async (req, res, next) => {
 
 export const requireDealer = (req, res, next) => {
   if (req.user?.role !== "dealer") {
-    return res
-      .status(403)
-      .json({ success: false, message: "Forbidden: Dealers only" });
+    return res.status(403).json({ success: false, message: "Forbidden: Dealers only" });
   }
   next();
 };
 
 export const requireAdmin = (req, res, next) => {
   if (req.user?.role !== "admin" && req.user?.role !== "super_admin") {
-    return res
-      .status(403)
-      .json({ success: false, message: "Forbidden: Admins only" });
+    return res.status(403).json({ success: false, message: "Forbidden: Admins only" });
   }
   next();
 };

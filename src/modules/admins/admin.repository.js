@@ -1,9 +1,7 @@
 import pool from "../../config/db.js";
 
 export const getAdminByEmail = async (email) => {
-  const result = await pool.query(`SELECT * FROM admins WHERE email = $1`, [
-    email,
-  ]);
+  const result = await pool.query(`SELECT * FROM admins WHERE email = $1`, [email]);
   return result.rows[0];
 };
 
@@ -49,14 +47,33 @@ export const getAdminById = async (id) => {
   return result.rows[0];
 };
 
+export const getAdminByIdWithPassword = async (id) => {
+  const result = await pool.query(`SELECT * FROM admins WHERE id = $1`, [id]);
+  return result.rows[0];
+};
+
+// Bumps token_version so every JWT issued before the change stops working
+export const updateAdminPassword = async (id, hashedPassword) => {
+  const result = await pool.query(
+    `UPDATE admins SET password = $1, token_version = token_version + 1, updated_at = NOW()
+     WHERE id = $2 RETURNING id`,
+    [hashedPassword, id],
+  );
+  return result.rows[0];
+};
+
+// Deactivation also bumps token_version, so reactivating an admin later
+// doesn't bring their old (possibly leaked) tokens back to life.
 export const updateAdminStatus = async (id, status) => {
   const result = await pool.query(
     `
-      UPDATE admins SET status = $1,updated_at = NOW()
+      UPDATE admins SET status = $1,
+        token_version = token_version + CASE WHEN $3 THEN 1 ELSE 0 END,
+        updated_at = NOW()
       WHERE id = $2
       RETURNING id,name,email,role,status,created_at,updated_at
     `,
-    [status, id],
+    [status, id, status === "INACTIVE"],
   );
   return result.rows[0];
 };
@@ -70,5 +87,10 @@ export const updateAdminRole = async (id, role) => {
     `,
     [role, id],
   );
+  return result.rows[0];
+};
+
+export const getAdminAuthState = async (id) => {
+  const result = await pool.query(`SELECT id, role, status, token_version FROM admins WHERE id = $1`, [id]);
   return result.rows[0];
 };

@@ -7,18 +7,28 @@ import {
   deactivateAdminController,
   reactivateAdminController,
   updateAdminRoleController,
+  changeAdminPasswordController,
+  forgotAdminPasswordController,
+  resetAdminPasswordController,
 } from "./admin.controller.js";
 import {
   authenticate,
   requireAdmin,
   requireSuperAdmin,
 } from "../../common/middleware/auth.middleware.js";
-import { loginLimiter } from "../../common/middleware/rateLimit.middleware.js";
+import {
+  loginLimiter,
+  otpRequestLimiter,
+  otpVerifyLimiter,
+} from "../../common/middleware/rateLimit.middleware.js";
 
 const router = express.Router();
 
 //////////// Login Admin
 router.post("/login", loginLimiter, loginAdminController);
+router.post("/forgot-password", otpRequestLimiter, forgotAdminPasswordController);
+router.post("/reset-password", otpVerifyLimiter, resetAdminPasswordController);
+router.post("/profile/change-password", authenticate, requireAdmin, changeAdminPasswordController);
 router.get(
   "/dashboard/stats",
   authenticate,

@@ -7,12 +7,35 @@ import {
   getAllAdmins as getAllAdminsInRepo,
   updateAdminRole as updateAdminRoleInRepo,
   updateAdminStatus as updateAdminStatusInRepo,
+  getAdminByIdWithPassword,
+  updateAdminPassword,
 } from "./admin.repository.js";
+import {
+  createOtp,
+  getPendingOtp,
+  getLatestOtp,
+  incrementOtpAttempts,
+  markOtpVerified,
+} from "../dealers/dealer.repository.js";
 import { env } from "../../config/env.js";
 import {
   ADMIN_ROLE,
   ADMIN_STATUS,
+  OTP_PURPOSE,
 } from "../../common/constants/status.constants.js";
+import { generateOtp, getOtpExpiry, hashOtp, verifyOtpHash } from "../../common/utils/otp.util.js";
+import { sendPasswordResetOtpEmail } from "../../common/utils/email.utils.js";
+import { assertValidNewPassword } from "../../common/utils/password.util.js";
+
+const MAX_OTP_ATTEMPTS = 5;
+const OTP_RESEND_COOLDOWN_SECONDS = 60;
+const RESET_GENERIC_MESSAGE = "If that email exists, an OTP has been sent";
+
+const httpError = (message, statusCode) => {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+};
 
 //////////////////////////////////////////////////////// LOGIN ADMIN
 export async function loginAdmin(email, password) {
@@ -44,12 +67,90 @@ export async function loginAdmin(email, password) {
       admin_id: admin.id,
       email: admin.email,
       role: admin.role.toLowerCase(),
+      tv: admin.token_version, // checked by authenticate() — bumping it revokes this token
     },
     env.JWT_SECRET,
     { expiresIn: "7d" },
   );
-  return { token };
+  return { token, name: admin.name };
 }
+
+//////////////////////////////////////////////////////// CHANGE MY PASSWORD (logged-in admin)
+export const changeMyPassword = async (admin_id, current_password, new_password) => {
+  if (!current_password) throw httpError("current_password is required", 400);
+  assertValidNewPassword(new_password);
+
+  const admin = await getAdminByIdWithPassword(admin_id);
+  if (!admin) throw httpError("Admin not found", 404);
+
+  const isMatch = await bcrypt.compare(current_password, admin.password);
+  if (!isMatch) throw httpError("Current password is incorrect", 400);
+
+  const hashed = await bcrypt.hash(new_password, 10);
+  await updateAdminPassword(admin_id, hashed);
+  return { message: "Password changed successfully — please log in again" };
+};
+
+//////////////////////////////////////////////////////// FORGOT PASSWORD (admin) — sends an OTP
+// Uses its own OTP purpose so an admin reset OTP can never be used on the dealer reset endpoint.
+export const forgotPassword = async (email) => {
+  if (!email) throw httpError("email is required", 400);
+  const admin = await getAdminByEmail(email);
+
+  // Same response whether or not the account exists — don't reveal which emails are admins
+  if (!admin || admin.status !== ADMIN_STATUS.ACTIVE) return { message: RESET_GENERIC_MESSAGE };
+
+  const existingOtp = await getLatestOtp(email, OTP_PURPOSE.ADMIN_PASSWORD_RESET);
+  if (existingOtp) {
+    const secondsSinceLastSend = (Date.now() - new Date(existingOtp.last_sent_at).getTime()) / 1000;
+    if (secondsSinceLastSend < OTP_RESEND_COOLDOWN_SECONDS) {
+      const wait = Math.ceil(OTP_RESEND_COOLDOWN_SECONDS - secondsSinceLastSend);
+      const err = httpError(`Please wait ${wait}s before requesting another OTP`, 429);
+      err.retryAfter = wait;
+      throw err;
+    }
+  }
+
+  const otp = generateOtp();
+  await createOtp(
+    email,
+    hashOtp(email, OTP_PURPOSE.ADMIN_PASSWORD_RESET, otp),
+    getOtpExpiry(10),
+    OTP_PURPOSE.ADMIN_PASSWORD_RESET,
+  );
+
+  try {
+    await sendPasswordResetOtpEmail(email, otp);
+  } catch {
+    throw httpError("Failed to send OTP email, please try again", 502);
+  }
+
+  return { message: RESET_GENERIC_MESSAGE, retryAfter: OTP_RESEND_COOLDOWN_SECONDS };
+};
+
+//////////////////////////////////////////////////////// RESET PASSWORD (admin) — verifies OTP, sets new password
+export const resetPassword = async (email, otp, new_password) => {
+  if (!email || !otp) throw httpError("email and otp are required", 400);
+  assertValidNewPassword(new_password);
+
+  const otpRecord = await getPendingOtp(email, OTP_PURPOSE.ADMIN_PASSWORD_RESET);
+  if (!otpRecord) throw httpError("Invalid or expired OTP", 400);
+  if (otpRecord.attempts >= MAX_OTP_ATTEMPTS) {
+    throw httpError("Too many incorrect attempts - please request a new OTP", 429);
+  }
+  if (!verifyOtpHash(email, OTP_PURPOSE.ADMIN_PASSWORD_RESET, otp, otpRecord.otp)) {
+    await incrementOtpAttempts(otpRecord.id);
+    throw httpError("Invalid or expired OTP", 400);
+  }
+
+  const admin = await getAdminByEmail(email);
+  if (!admin || admin.status !== ADMIN_STATUS.ACTIVE) throw httpError("Invalid or expired OTP", 400);
+
+  await markOtpVerified(otpRecord.id);
+  const hashed = await bcrypt.hash(new_password, 10);
+  await updateAdminPassword(admin.id, hashed);
+  return { message: "Password reset successfully" };
+};
 
 export async function getDashboardStats() {
   const counts = await getDashboardCounts();
@@ -71,6 +172,7 @@ export const createAdmin = async ({ name, email, password, role }) => {
     throw err;
   }
 
+  assertValidNewPassword(password, "password");
   const hashed = await bcrypt.hash(password, 10);
   const admin = await createAdminInRepo({
     name,

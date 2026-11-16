@@ -1,16 +1,11 @@
 import pool from "../../config/db.js";
 
-export const createOtp = async (
-  email,
-  otp,
-  expiresAt,
-  purpose = "REGISTRATION",
-) => {
+export const createOtp = async (email, otp, expiresAt, purpose = "REGISTRATION") => {
   const result = await pool.query(
     `INSERT INTO otps (email, otp,purpose, expires_at, verified, attempts)
      VALUES ($1, $2, $3, $4, false, 0)
      ON CONFLICT (email)
-     DO UPDATE SET otp = $2,purpose=$3, expires_at = $4, verified = false, attempts = 0
+     DO UPDATE SET otp = $2,purpose=$3, expires_at = $4, verified = false, attempts = 0,last_sent_at = NOW()
      RETURNING *`,
     [email, otp, purpose, expiresAt],
   );
@@ -30,41 +25,21 @@ export const getPendingOtp = async (email, purpose = "REGISTRATION") => {
 };
 
 export const incrementOtpAttempts = async (id) => {
-  const result = await pool.query(
-    `UPDATE otps SET attempts = attempts + 1 WHERE id = $1 RETURNING *`,
-    [id],
-  );
+  const result = await pool.query(`UPDATE otps SET attempts = attempts + 1 WHERE id = $1 RETURNING *`, [id]);
   return result.rows[0];
 };
 
 export const getLatestOtp = async (email, purpose = "REGISTRATION") => {
-  const result = await pool.query(
-    `SELECT * FROM otps WHERE email=$1 AND purpose=$2`,
-    [email, purpose],
-  );
+  const result = await pool.query(`SELECT * FROM otps WHERE email=$1 AND purpose=$2`, [email, purpose]);
   return result.rows[0];
 };
 export const markOtpVerified = async (id) => {
-  const result = await pool.query(
-    `UPDATE otps SET verified = true WHERE id = $1 RETURNING *`,
-    [id],
-  );
+  const result = await pool.query(`UPDATE otps SET verified = true WHERE id = $1 RETURNING *`, [id]);
   return result.rows[0];
 };
 
 export const createDealer = async (data) => {
-  const {
-    full_name,
-    mobile,
-    email,
-    business_name,
-    address_line1,
-    city,
-    state,
-    pincode,
-    gst_number,
-    password,
-  } = data;
+  const { full_name, mobile, email, business_name, address_line1, city, state, pincode, gst_number, password } = data;
   const result = await pool.query(
     `INSERT INTO dealers (full_name, mobile, email, business_name,   address_line1,
     city,
@@ -75,18 +50,7 @@ export const createDealer = async (data) => {
       city,
       state,
       pincode, gst_number, status, created_at, updated_at`,
-    [
-      full_name,
-      mobile,
-      email,
-      business_name,
-      address_line1,
-      city,
-      state,
-      pincode,
-      gst_number,
-      password,
-    ],
+    [full_name, mobile, email, business_name, address_line1, city, state, pincode, gst_number, password],
   );
   return result.rows[0];
 };
@@ -105,9 +69,7 @@ export const getDealerByMobile = async (mobile) => {
 
 export const getDealerByEmail = async (email) => {
   //TODO:don't return dealer's password not  a good practice
-  const result = await pool.query(`SELECT * FROM dealers WHERE email = $1 `, [
-    email,
-  ]);
+  const result = await pool.query(`SELECT * FROM dealers WHERE email = $1 `, [email]);
   return result.rows[0];
 };
 
@@ -138,10 +100,7 @@ export const getDealerById = async (id) => {
 };
 
 ////////////////////////////////////////////////////////////// Store the dealer's registered Shiprocket pickup location nickname
-export const updateDealerShiprocketPickupLocation = async (
-  id,
-  shiprocket_pickup_location,
-) => {
+export const updateDealerShiprocketPickupLocation = async (id, shiprocket_pickup_location) => {
   const result = await pool.query(
     `UPDATE dealers SET shiprocket_pickup_location = $1, updated_at = NOW() WHERE id = $2 RETURNING id, shiprocket_pickup_location`,
     [shiprocket_pickup_location, id],
@@ -156,11 +115,7 @@ export const getDealerByIdWithPassword = async (id) => {
 };
 
 /////////////////////////////////////////////// UPDATE DEALER'S STATUS
-export const updateDealerStatus = async (
-  id,
-  status,
-  rejectionReason = null,
-) => {
+export const updateDealerStatus = async (id, status, rejectionReason = null) => {
   const result = await pool.query(
     `UPDATE dealers
      SET status = $1, rejection_reason = $2, updated_at = NOW()
@@ -172,15 +127,7 @@ export const updateDealerStatus = async (
 
 ////////////////////////////////////////////////////////////// Update dealer profile fields
 export const updateDealerProfile = async (id, fields) => {
-  const {
-    full_name,
-    mobile,
-    business_name,
-    address_line1,
-    city,
-    state,
-    pincode,
-  } = fields;
+  const { full_name, mobile, business_name, address_line1, city, state, pincode } = fields;
   const result = await pool.query(
     `UPDATE dealers
      SET full_name = COALESCE($1, full_name),
@@ -210,8 +157,18 @@ export const updateDealerProfile = async (id, fields) => {
 ////////////////////////////////////////////////////////////// Update dealer password (expects an already-hashed value)
 export const updateDealerPassword = async (id, hashedPassword) => {
   const result = await pool.query(
-    `UPDATE dealers SET password = $1, updated_at = NOW() WHERE id = $2 RETURNING id`,
+    `UPDATE dealers SET password = $1,token_version=token_version+1, updated_at = NOW() WHERE id = $2 RETURNING id`,
     [hashedPassword, id],
+  );
+  return result.rows[0];
+};
+
+/////////////////////////////////////////
+export const getDealerAuthState = async (id) => {
+  const result = await pool.query(
+    `SELECT id, status, token_version FROM dealers
+    WHERE id=$1`,
+    [id],
   );
   return result.rows[0];
 };
