@@ -130,3 +130,30 @@ export const updateRmaStatus = async (id, status, rejection_reason = null) => {
   );
   return result.rows[0];
 };
+
+// An RMA is "open" until it is REJECTED or its unit has been delivered back to the dealer
+// (outbound shipment DELIVERED — covers both repaired and unrepairable units).
+// Returns the oldest open RMA for this serial (any dealer), or undefined.
+export const findOpenRmaBySerial = async (product_serial, client = pool) => {
+  const result = await client.query(
+    `SELECT r.id, r.rma_number, r.dealer_id, r.status
+       FROM rmas r
+      WHERE r.product_serial = $1
+        AND r.status <> 'REJECTED'
+        AND NOT EXISTS (
+              SELECT 1 FROM rma_shipments s
+               WHERE s.rma_id = r.id
+                 AND s.direction = 'OUTBOUND'
+                 AND s.status = 'DELIVERED')
+      ORDER BY r.created_at
+      LIMIT 1`,
+    [product_serial],
+  );
+  return result.rows[0];
+};
+
+// Serialises RMA creation per serial for the rest of the transaction, so two
+// simultaneous submissions can't both pass the "no open RMA" check.
+export const lockSerialForRmaCreation = async (product_serial, client) => {
+  await client.query(`SELECT pg_advisory_xact_lock(hashtext('rma-serial:' || $1))`, [product_serial]);
+};

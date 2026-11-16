@@ -12,7 +12,8 @@ import {
 export const verifyProductController = async (req, res, next) => {
   try {
     const { serial } = req.params;
-    const result = await verifyProductBySerial(serial);
+    const dealer_id = req.user?.dealer_id;
+    const result = await verifyProductBySerial(serial, dealer_id);
     successResponse(res, result, "Product verified successfully");
   } catch (error) {
     next(error);

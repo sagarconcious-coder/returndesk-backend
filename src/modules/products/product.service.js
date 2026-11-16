@@ -9,6 +9,7 @@ import {
   countRmasForSerial,
   listProducts,
 } from "./product.repository.js";
+import { findOpenRmaBySerial } from "../rmas/rma.repository.js";
 import { DISPATCH_MODE, DEFAULT_WARRANTY_MONTHS } from "./product.schema.js";
 import { WARRANTY_STATUS } from "../rmas/rma.schema.js";
 
@@ -115,7 +116,7 @@ export const computeWarranty = (grn_date, warranty_months) => {
 // → looks up the registered product and returns server-computed warranty info.
 // Throws 404 if the serial isn't registered — an unregistered serial can't be
 // verified, so callers should not be able to raise an RMA against it either.
-export const verifyProductBySerial = async (serial) => {
+export const verifyProductBySerial = async (serial, requesting_dealer_id = null) => {
   const trimmed = optionalString(serial);
   if (!trimmed) throw badRequest("Serial number is required");
 
@@ -127,12 +128,16 @@ export const verifyProductBySerial = async (serial) => {
     throw badRequest("Product has not been received yet (no GRN date) — warranty has not started");
   }
   const { warranty_expiry, warranty_status } = computeWarranty(product.grn_date, product.warranty_months);
+  const openRma = await findOpenRmaBySerial(product.serial_number);
   return {
     product_name: product.product_name,
     product_serial: product.serial_number,
     grn_date: product.grn_date,
     warranty_status,
     warranty_expiry,
+    // lets the RMA form stop the dealer before they fill everything in (createRma enforces it anyway)
+    has_open_rma: !!openRma,
+    open_rma_number: openRma && openRma.dealer_id === requesting_dealer_id ? openRma.rma_number : null,
   };
 };
 
