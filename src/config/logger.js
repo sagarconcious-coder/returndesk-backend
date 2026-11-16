@@ -14,8 +14,12 @@ const logger = winston.createLogger({
       ),
     }),
 
+    // Rotate by size: keeps at most 5 × 10 MB files (app.log, app1.log, …) instead of growing forever
     new winston.transports.File({
       filename: "logs/app.log",
+      maxsize: 10 * 1024 * 1024,
+      maxFiles: 5,
+      tailable: true,
     }),
   ],
 });

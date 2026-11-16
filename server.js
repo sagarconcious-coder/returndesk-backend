@@ -13,14 +13,21 @@ process.on("unhandledRejection", (reason) => {
   logger.error(`Unhandled promise rejection: ${reason?.stack || reason}`);
 });
 
-process.on("uncaughtException", (error) => {
-  logger.error(`Uncaught exception: ${error?.stack || error}`);
-  // Not exiting: crashing immediately on any uncaught throw is more likely
-  // to cause an outage than the (unknown) error itself, given this process
-  // has no supervisor/process manager restarting it configured yet.
-});
-
 let httpServer;
+
+// After an uncaught exception the process is in an unknown state (half-finished
+// requests, leaked DB clients, broken invariants) — Node's docs say not to resume.
+// Log, try to close cleanly, and exit non-zero so the process manager
+// (pm2 / systemd / Docker restart policy) starts a fresh instance.
+process.on("uncaughtException", (error) => {
+  logger.error(`Uncaught exception — exiting: ${error?.stack || error}`);
+  const forceExit = setTimeout(() => process.exit(1), 5000);
+  forceExit.unref();
+  Promise.resolve(httpServer && new Promise((resolve) => httpServer.close(resolve)))
+    .then(() => pool.end())
+    .catch(() => {})
+    .finally(() => process.exit(1));
+});
 
 const shutdown = async (signal) => {
   logger.info(`${signal} received — shutting down gracefully`);

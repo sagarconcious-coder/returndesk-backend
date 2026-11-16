@@ -1,3 +1,7 @@
 node_modules/
 .env
 logs/
+
+# JVM crash dumps (e.g. from IDE tooling)
+hs_err_pid*.log
+replay_pid*.log

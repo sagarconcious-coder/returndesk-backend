@@ -11,11 +11,18 @@ import notificationRoutes from "./modules/notifications/notification.routes.js";
 import adminNotificationRoutes from "./modules/notifications/admin.notification.routes.js";
 import repairRoutes from "./modules/repairs/repair.routes.js";
 import shipmentRoutes from "./modules/shipments/shipment.routes.js";
+import productRoutes from "./modules/products/product.routes.js";
+import adminProductRoutes from "./modules/products/admin.product.routes.js";
 import { errorHandler } from "./common/middleware/error.middleware.js";
 import pool from "./config/db.js";
 import { corsOriginCheck } from "./config/cors.js";
+import { env } from "./config/env.js";
 
 const app = express();
+
+// Behind a load balancer / reverse proxy, req.ip must come from X-Forwarded-For,
+// otherwise every client shares the proxy's IP and the rate limiters throttle everyone together.
+app.set("trust proxy", env.TRUST_PROXY);
 
 // Middlewares
 app.use(
@@ -25,7 +32,7 @@ app.use(
   }),
 );
 app.use(helmet());
-app.use(express.json());
+app.use(express.json({ limit: "1mb" })); // bulk product imports can exceed the 100kb default
 app.use(express.urlencoded({ extended: true }));
 
 // Routes
@@ -57,6 +64,10 @@ app.use("/api/admin/repairs", repairRoutes);
 
 /////////////////////////////   3c) Routes for shipments (admin)
 app.use("/api/admin/shipments", shipmentRoutes);
+
+/////////////////////////////   3d) Routes for products / warranty verification
+app.use("/api/products", productRoutes);
+app.use("/api/admin/products", adminProductRoutes);
 
 /////////////////// Admin Routes
 app.use("/api/admin", adminRoutes);

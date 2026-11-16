@@ -27,45 +27,45 @@ const getToken = async () => {
 };
 
 // Returns the cheapest available courier rate for a pickup → delivery pincode pair
+// TODO: keep this function , don't need now , but might add the functionality of repairing ,physical damage or out of warranty
+// export const getShippingEstimate = async ({
+//   pickupPincode,
+//   deliveryPincode,
+//   weight = 1,
+// }) => {
+//   logger.info("Running Shipping Estimate function");
+//   const token = await getToken();
 
-export const getShippingEstimate = async ({
-  pickupPincode,
-  deliveryPincode,
-  weight = 1,
-}) => {
-  logger.info("Running Shipping Estimate function");
-  const token = await getToken();
+//   const response = await axios.get(`${BASE_URL}/courier/serviceability/`, {
+//     headers: { Authorization: `Bearer ${token}` },
+//     params: {
+//       pickup_postcode: pickupPincode,
+//       delivery_postcode: deliveryPincode,
+//       weight,
+//       cod: 0,
+//     },
+//   });
 
-  const response = await axios.get(`${BASE_URL}/courier/serviceability/`, {
-    headers: { Authorization: `Bearer ${token}` },
-    params: {
-      pickup_postcode: pickupPincode,
-      delivery_postcode: deliveryPincode,
-      weight,
-      cod: 0,
-    },
-  });
+//   const couriers = response.data?.data?.available_courier_companies || [];
+//   if (!couriers.length) {
+//     const error = new Error("No courier serviceability found for this route");
+//     error.statusCode = 422;
+//     throw error;
+//   }
 
-  const couriers = response.data?.data?.available_courier_companies || [];
-  if (!couriers.length) {
-    const error = new Error("No courier serviceability found for this route");
-    error.statusCode = 422;
-    throw error;
-  }
+//   const cheapest = couriers.reduce((min, c) =>
+//     Number(c.rate) < Number(min.rate) ? c : min,
+//   );
+//   logger.info(
+//     `Shiprocket estimate: ${pickupPincode} -> ${deliveryPincode} = ₹${cheapest.rate} (${cheapest.courier_name})`,
+//   );
 
-  const cheapest = couriers.reduce((min, c) =>
-    Number(c.rate) < Number(min.rate) ? c : min,
-  );
-  logger.info(
-    `Shiprocket estimate: ${pickupPincode} -> ${deliveryPincode} = ₹${cheapest.rate} (${cheapest.courier_name})`,
-  );
-
-  return {
-    rate: Number(cheapest.rate),
-    courier_name: cheapest.courier_name,
-    estimated_days: cheapest.estimated_delivery_days,
-  };
-};
+//   return {
+//     rate: Number(cheapest.rate),
+//     courier_name: cheapest.courier_name,
+//     estimated_days: cheapest.estimated_delivery_days,
+//   };
+// };
 
 // Registers a pickup address as a Shiprocket pickup location.
 // address: { name, email, phone, address_line1, city, state, pincode }
