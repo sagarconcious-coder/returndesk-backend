@@ -141,8 +141,8 @@ export const getDealerByIdWithPassword = async (id) => {
 export const updateDealerStatus = async (id, status, rejectionReason = null) => {
   const result = await pool.query(
     `UPDATE dealers
-     SET status = $1, rejection_reason = $2, updated_at = NOW(),
-         token_version = token_version + CASE WHEN status = 'ACTIVE' AND $1 <> 'ACTIVE' THEN 1 ELSE 0 END
+     SET status = $1::varchar, rejection_reason = $2, updated_at = NOW(),
+         token_version = token_version + CASE WHEN status = 'ACTIVE' AND $1::varchar <> 'ACTIVE' THEN 1 ELSE 0 END
      WHERE id = $3 RETURNING id, full_name ,mobile, email, business_name, address_line1, city, state, pincode, gst_number, status, created_at, updated_at`,
     [status, rejectionReason, id],
   );

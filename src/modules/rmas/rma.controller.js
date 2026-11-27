@@ -11,6 +11,7 @@ import {
   getDashboardStats,
   getRecentRmas,
   cancelRma,
+  addRmaAttachments,
 } from "./rma.service.js";
 import { getShipmentsByRmaId } from "../shipments/shipment.service.js";
 import { getRepairByRmaId } from "../repairs/repair.service.js";
@@ -67,6 +68,18 @@ export const cancelRmaController = async (req, res, next) => {
     const dealer_id = req.user?.dealerId || req.user?.dealer_id;
     const rma = await cancelRma(id, dealer_id, req.body?.reason);
     successResponse(res, rma, "RMA cancelled");
+  } catch (error) {
+    next(error);
+  }
+};
+
+// POST /api/rmas/:id/attachments  — body: { attachments: [{ file_name, key, kind }] }
+export const addRmaAttachmentsController = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const dealer_id = req.user?.dealerId || req.user?.dealer_id;
+    const attachments = await addRmaAttachments(id, dealer_id, req.body?.attachments);
+    successResponse(res, attachments, "Files added to RMA", 201);
   } catch (error) {
     next(error);
   }

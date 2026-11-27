@@ -244,6 +244,9 @@ export const serializeRmaSummary = (rma, repair, shipments) => {
   };
 };
 
+// Most files one RMA can carry (at creation + added later): 5 files + 1 optional audio note
+export const MAX_ATTACHMENTS = 6;
+
 // Serializes a full RMA detail response, embedding repair/shipments/attachments
 export const serializeRmaDetail = (
   rma,
@@ -263,6 +266,14 @@ export const serializeRmaDetail = (
   can_cancel:
     rma.status === RMA_STATUS.PENDING ||
     (rma.status === RMA_STATUS.APPROVED && !shipments.some((s) => s.status !== SHIPMENT_STATUS.CANCELLED)),
+  // mirrors addRmaAttachments: not rejected/cancelled, repair not finished, under the file cap
+  can_add_attachments:
+    rma.status !== RMA_STATUS.REJECTED &&
+    rma.status !== RMA_STATUS.CANCELLED &&
+    repair?.status !== REPAIR_STATUS.COMPLETED &&
+    repair?.status !== REPAIR_STATUS.UNREPAIRABLE &&
+    attachments.length < MAX_ATTACHMENTS,
+  attachments_remaining: Math.max(MAX_ATTACHMENTS - attachments.length, 0),
   created_at: formatDate(rma.created_at),
   updated_at: formatDate(rma.updated_at),
   status_history: buildStatusHistory(rma, repair, shipments),

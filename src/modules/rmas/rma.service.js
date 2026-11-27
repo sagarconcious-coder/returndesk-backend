@@ -1,10 +1,9 @@
 import logger from "../../config/logger.js";
 import pool from "../../config/db.js";
 import { WARRANTY_STATUS } from "./rma.schema.js";
-import { RMA_STATUS, DEALER_STATUS } from "../../common/constants/status.constants.js";
+import { RMA_STATUS, DEALER_STATUS, REPAIR_STATUS } from "../../common/constants/status.constants.js";
 import { verifyUploadedAttachments, deleteAttachmentObjects } from "../uploads/uploads.service.js";
 import { requireText, badRequest } from "../../common/utils/validation.util.js";
-const MAX_ATTACHMENTS = 6; // 5 files + 1 optional audio note, matches frontend limit
 import {
   createRma as createRmaInRepo,
   createRmaAttachments,
@@ -26,6 +25,7 @@ import {
   notifyRmaRejected,
   notifyAdminNewRma,
   notifyAdminRmaCancelled,
+  notifyAdminRmaAttachmentsAdded,
 } from "../notifications/notification.service.js";
 import { optionalText } from "../../common/utils/validation.util.js";
 import { getRepairByRmaIdOrNull } from "../repairs/repair.service.js";
@@ -35,7 +35,7 @@ import { getShipmentsByRmaIds } from "../shipments/shipment.repository.js";
 import { resolvePickupAddress } from "../shipments/shipment-address.helper.js";
 import { assertValidAddress, addressProblems } from "../../common/utils/address.util.js";
 
-import { serializeRmaDetail, serializeRmaSummary, deriveStatusLabel } from "./rma.serializer.js";
+import { serializeRmaDetail, serializeRmaSummary, deriveStatusLabel, MAX_ATTACHMENTS } from "./rma.serializer.js";
 
 // Throws 409 if this serial already has an unresolved RMA (pending, approved, in pickup/repair/return).
 // The RMA number is only revealed to the dealer who owns it.
@@ -180,6 +180,80 @@ export const createRma = async (dealer_id, rmaData) => {
   logger.info(`RMA created: ${rma.rma_number} for dealer ${dealer_id}`);
   notifyAdminNewRma(rma);
   return rma;
+};
+
+// A2) addRmaAttachments(rma_id, dealer_id, attachments)
+// → dealer adds more photos/files to their own RMA after raising it. Allowed until the
+//   repair is finished (COMPLETED / UNREPAIRABLE); never on a rejected or cancelled RMA.
+//   The per-RMA total (files from creation + added later) stays capped at MAX_ATTACHMENTS.
+export const addRmaAttachments = async (rma_id, dealer_id, attachments) => {
+  if (!Array.isArray(attachments) || attachments.length === 0) {
+    throw badRequest("attachments must be a non-empty array");
+  }
+  for (const attachment of attachments) {
+    if (!attachment || typeof attachment !== "object") throw badRequest("Each attachment must be an object");
+    requireText(attachment.file_name, "attachment file_name", 255);
+  }
+
+  // identifier may be the UUID or the rma_number (the dealer UI only knows the number)
+  const rma = await getRmaByIdOrNumber(rma_id);
+  if (!rma) {
+    const error = new Error("RMA not found");
+    error.statusCode = 404;
+    throw error;
+  }
+  if (rma.dealer_id !== dealer_id) {
+    const error = new Error("Forbidden: you do not own this RMA");
+    error.statusCode = 403;
+    throw error;
+  }
+
+  // Checked before touching S3, and again under a row lock below
+  const assertCanAdd = async (existingCount) => {
+    if (rma.status === RMA_STATUS.REJECTED || rma.status === RMA_STATUS.CANCELLED) {
+      throw badRequest(`Files can't be added to a ${rma.status.toLowerCase()} RMA`);
+    }
+    const repair = await getRepairByRmaIdOrNull(rma.id);
+    if (repair && (repair.status === REPAIR_STATUS.COMPLETED || repair.status === REPAIR_STATUS.UNREPAIRABLE)) {
+      throw badRequest("Files can't be added after the repair is finished");
+    }
+    if (existingCount + attachments.length > MAX_ATTACHMENTS) {
+      const remaining = Math.max(MAX_ATTACHMENTS - existingCount, 0);
+      throw badRequest(
+        `An RMA can have at most ${MAX_ATTACHMENTS} files — ${remaining === 0 ? "no more can be added" : `you can add ${remaining} more`}`,
+      );
+    }
+  };
+  await assertCanAdd((await getRmaAttachments(rma.id)).length);
+
+  // Verify the files really landed in S3 and move them out of tmp/
+  const verified = await verifyUploadedAttachments(dealer_id, attachments);
+
+  const client = await pool.connect();
+  let saved;
+  try {
+    await client.query("BEGIN");
+    // Lock the RMA row so two uploads at once can't both pass the file-count check
+    const { rows } = await client.query(`SELECT status FROM rmas WHERE id = $1 FOR UPDATE`, [rma.id]);
+    rma.status = rows[0].status;
+    const { rows: countRows } = await client.query(
+      `SELECT COUNT(*)::int AS n FROM rma_attachments WHERE rma_id = $1`,
+      [rma.id],
+    );
+    await assertCanAdd(countRows[0].n);
+    saved = await createRmaAttachments(rma.id, verified, client);
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    await deleteAttachmentObjects(verified.map((a) => a.key)); // don't leave orphan copies in S3
+    throw error;
+  } finally {
+    client.release();
+  }
+
+  logger.info(`${saved.length} attachment(s) added to RMA ${rma.rma_number} by dealer ${dealer_id}`);
+  notifyAdminRmaAttachmentsAdded(rma, saved.length);
+  return saved;
 };
 
 // B) getRmaById(id, requesting_dealer_id)

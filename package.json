@@ -5,6 +5,7 @@
     "dev": "nodemon server.js",
     "migrate": "node database/migrate.js",
     "create-admin": "node scripts/create-admin.js",
+    "import-serials": "node scripts/import-serials.js",
     "test": "node --test \"test/**/*.test.js\""
   },
   "dependencies": {

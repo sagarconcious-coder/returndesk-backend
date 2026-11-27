@@ -10,7 +10,9 @@ import {
   getRmaShipmentsController,
   getRmaRepairController,
   cancelRmaController,
+  addRmaAttachmentsController,
 } from "./rma.controller.js";
+import { uploadLimiter } from "../../common/middleware/rateLimit.middleware.js";
 
 const router = express.Router();
 
@@ -40,5 +42,6 @@ router.get(
 router.get("/:id/repair", authenticate, requireDealer, getRmaRepairController);
 router.get("/:id", authenticate, requireDealer, getRmaByIdController);
 router.post("/:id/cancel", authenticate, requireDealer, cancelRmaController);
+router.post("/:id/attachments", authenticate, requireDealer, uploadLimiter, addRmaAttachmentsController);
 
 export default router;

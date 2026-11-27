@@ -1,10 +1,13 @@
 import nodemailer from "nodemailer";
 
+// Hostinger mailbox (aeidth.com email). Uses the mailbox's own password — not a Google app password.
 const transporter = nodemailer.createTransport({
-  service: "gmail",
+  host: "smtp.hostinger.com",
+  port: 465,
+  secure: true, // SSL on port 465
   auth: {
     user: process.env.GMAIL_USER,
-    pass: (process.env.GMAIL_APP_PASSWORD || "").replace(/\s+/g, ""),
+    pass: (process.env.GMAIL_APP_PASSWORD || "").trim(),
   },
 });
 

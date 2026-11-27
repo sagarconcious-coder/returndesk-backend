@@ -162,6 +162,16 @@ export const notifyAdminRmaCancelled = (rma) =>
     reference_id: rma.id,
   });
 
+// F5) notifyAdminRmaAttachmentsAdded(rma, count)
+// → the dealer uploaded more photos/files to an existing RMA
+export const notifyAdminRmaAttachmentsAdded = (rma, count) =>
+  notifyAdmins({
+    type: NOTIFICATION_TYPE.RMA_ATTACHMENTS_ADDED,
+    title: "New Attachments",
+    message: `The dealer added ${count} file${count === 1 ? "" : "s"} to RMA ${rma.rma_number}.`,
+    reference_id: rma.id,
+  });
+
 // G) getMyNotifications(dealer_id, unreadOnly)
 // → returns a dealer's notifications, optionally filtered to unread only
 export const getMyNotifications = async (dealer_id, unreadOnly, paging) => {
