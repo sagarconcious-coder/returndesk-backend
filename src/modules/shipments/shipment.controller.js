@@ -1,3 +1,5 @@
+import { parsePaging } from "../../common/utils/paging.util.js";
+import { timingSafeEqual, createHash } from "crypto";
 import { successResponse, errorResponse } from "../../common/utils/response.util.js";
 import {
   createShipment,
@@ -9,6 +11,7 @@ import {
   retryOutboundShipment,
 } from "./shipment.service.js";
 import {
+  getPickupQueueByDealer,
   requestPickupForRmas,
   retryPickupForShipment,
   cancelPickupForShipment,
@@ -19,7 +22,7 @@ import {
 export const getAllShipmentsController = async (req, res, next) => {
   try {
     const { status, direction } = req.query;
-    const shipments = await getAllShipments(status, direction);
+    const shipments = await getAllShipments(status, direction, parsePaging(req.query));
     successResponse(res, shipments, "Shipments fetched successfully");
   } catch (error) {
     next(error);
@@ -46,9 +49,9 @@ export const createShipmentController = async (req, res, next) => {
       return_address_pincode,
     });
     const message =
-      direction === "OUTBOUND" && !shipment.awb_code
-        ? `Shipment created, but courier assignment failed: ${shipment.pickup_error || "no AWB assigned"}`
-        : "Shipment created";
+      shipment.status === "NOT_SHIPPED"
+        ? `Shipment created, but courier booking failed: ${shipment.pickup_error || "pickup not scheduled"}`
+        : "Shipment created and pickup scheduled";
     successResponse(res, shipment, message, 201);
   } catch (error) {
     next(error);
@@ -86,7 +89,7 @@ export const updateShipmentController = async (req, res, next) => {
 export const getMyShipmentsController = async (req, res, next) => {
   try {
     const dealer_id = req.user?.dealerId || req.user?.dealer_id;
-    const shipments = await getMyShipments(dealer_id);
+    const shipments = await getMyShipments(dealer_id, parsePaging(req.query));
     successResponse(res, shipments, "Shipments fetched successfully");
   } catch (error) {
     next(error);
@@ -100,6 +103,16 @@ export const trackShipmentController = async (req, res, next) => {
     const { trackingNumber } = req.params;
     const result = await trackShipmentByNumber(dealer_id, trackingNumber);
     successResponse(res, result, "Shipment fetched successfully");
+  } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/admin/shipments/awaiting-pickup
+export const getPickupQueueController = async (req, res, next) => {
+  try {
+    const groups = await getPickupQueueByDealer();
+    successResponse(res, groups, "Pickup queue fetched successfully");
   } catch (error) {
     next(error);
   }
@@ -150,16 +163,23 @@ export const cancelPickupForShipmentController = async (req, res, next) => {
   }
 };
 
-// POST /api/admin/shipments/webhook/shiprocket
+// Constant-time comparison (hash first so different lengths don't short-circuit)
+const secretMatches = (provided, expected) => {
+  if (!provided || !expected) return false;
+  const a = createHash("sha256").update(String(provided)).digest();
+  const b = createHash("sha256").update(String(expected)).digest();
+  return timingSafeEqual(a, b);
+};
+
+// POST /api/webhooks/courier-tracking  (also /api/admin/shipments/webhook/shiprocket)
 // → called by Shiprocket (not an admin), so it's verified via a shared
-//   secret header instead of the usual JWT auth middleware
+//   secret instead of the usual JWT auth middleware. Shiprocket sends the token
+//   configured in its webhook settings in the "x-api-key" header; "x-webhook-secret"
+//   is accepted too for manual testing.
 export const shiprocketWebhookController = async (req, res, next) => {
   try {
-    const providedSecret = req.headers["x-webhook-secret"];
-    if (
-      !process.env.SHIPROCKET_WEBHOOK_SECRET ||
-      providedSecret !== process.env.SHIPROCKET_WEBHOOK_SECRET
-    ) {
+    const providedSecret = req.headers["x-api-key"] || req.headers["x-webhook-secret"];
+    if (!secretMatches(providedSecret, process.env.SHIPROCKET_WEBHOOK_SECRET)) {
       return errorResponse(res, "Unauthorized", 401);
     }
 

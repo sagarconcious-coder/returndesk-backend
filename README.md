@@ -91,8 +91,9 @@ Firewall: only 22/80/443 open — the API port (5000) should not be reachable fr
 ### 6. Shiprocket webhook
 
 In Shiprocket → Settings → API → Webhooks, set the tracking webhook URL to
-`https://api.support-charger.aeidth.com/api/admin/shipments/webhook/shiprocket` with header
-`x-webhook-secret: <SHIPROCKET_WEBHOOK_SECRET>`.
+`https://api.support-charger.aeidth.com/api/webhooks/courier-tracking` and the token to
+`<SHIPROCKET_WEBHOOK_SECRET>` (Shiprocket sends it in the `x-api-key` header; Shiprocket rejects
+webhook URLs containing the word "shiprocket", hence this path).
 
 ### 7. Frontend (Vercel)
 

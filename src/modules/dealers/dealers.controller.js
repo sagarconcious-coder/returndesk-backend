@@ -1,3 +1,4 @@
+import { parsePaging } from "../../common/utils/paging.util.js";
 import { successResponse } from "../../common/utils/response.util.js";
 import {
   requestOtp,
@@ -54,7 +55,7 @@ export const registerDealerController = async (req, res, next) => {
 export const getDealersController = async (req, res, next) => {
   try {
     const { status } = req.query;
-    const dealers = await getDealers(status);
+    const dealers = await getDealers(status, parsePaging(req.query));
     successResponse(res, dealers, "Dealers fetched successfully");
   } catch (error) {
     next(error);

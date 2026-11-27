@@ -4,7 +4,9 @@ import {
   getRepairByRmaId as getRepairByRmaIdFromRepo,
   getAllRepairs as getAllRepairsFromRepo,
   updateRepair as updateRepairInRepo,
+  updateRepairDetails,
 } from "./repair.repository.js";
+import { optionalText } from "../../common/utils/validation.util.js";
 import { getRmaByIdOrNumber } from "../rmas/rma.repository.js";
 import {
   notifyRepairStarted,
@@ -61,8 +63,8 @@ export const startRepair = async (rma_id, technician_name) => {
 };
 
 //////////////////////////// Admin list of all repairs, optionally filtered by status
-export const getAllRepairs = async (status) => {
-  return getAllRepairsFromRepo(status);
+export const getAllRepairs = async (status, paging) => {
+  return getAllRepairsFromRepo(status, paging);
 };
 
 //////////////////////////// Search for repair (using rma_id or rma_number)
@@ -84,7 +86,9 @@ export const getRepairByRmaIdOrNull = async (rma_id) => {
   return repair ?? null;
 };
 
-// Admin updates repair progress (diagnosis, parts, notes) without changing terminal status
+// Admin updates repair progress (technician, diagnosis, parts, notes). Only while the
+// repair is open (PENDING / IN_PROGRESS) — a completed or unrepairable repair is the
+// record the dealer was told about, so it's frozen. Sending "" clears a field.
 export const updateRepairProgress = async (rma_id, fields) => {
   const rma = await getRmaByIdOrNumber(rma_id);
   if (!rma) {
@@ -92,10 +96,20 @@ export const updateRepairProgress = async (rma_id, fields) => {
     error.statusCode = 404;
     throw error;
   }
-  const repair = await updateRepairInRepo(rma.id, fields);
+  const keep = (value, field, max) => (value === undefined ? undefined : optionalText(value, field, max) ?? "");
+  const clean = {
+    technician_name: keep(fields.technician_name, "technician_name", 255),
+    diagnosis: keep(fields.diagnosis, "diagnosis", 5000),
+    parts_used: keep(fields.parts_used, "parts_used", 5000),
+    repair_notes: keep(fields.repair_notes, "repair_notes", 5000),
+  };
+  const repair = await updateRepairDetails(rma.id, clean, [REPAIR_STATUS.PENDING, REPAIR_STATUS.IN_PROGRESS]);
   if (!repair) {
-    const error = new Error("Repair not found");
-    error.statusCode = 404;
+    const existing = await getRepairByRmaIdFromRepo(rma.id);
+    const error = new Error(
+      existing ? `Cannot edit — repair is already ${existing.status}` : "Repair not found",
+    );
+    error.statusCode = existing ? 409 : 404;
     throw error;
   }
   return repair;

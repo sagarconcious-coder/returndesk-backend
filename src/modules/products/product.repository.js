@@ -13,6 +13,10 @@ const EDITABLE_COLUMNS = [
   "dispatch_mode",
   "courier_name",
   "tracking_number",
+  "weight_kg",
+  "length_cm",
+  "breadth_cm",
+  "height_cm",
 ];
 
 const valuesOf = (data) => EDITABLE_COLUMNS.map((c) => data[c] ?? null);

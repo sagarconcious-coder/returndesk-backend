@@ -5,15 +5,19 @@ import {
   SHIPMENT_STATUS,
 } from "../../common/constants/status.constants.js";
 
+// The newest non-cancelled shipment in one direction. A cancelled pickup is history,
+// not the current state — an RMA whose only pickup was cancelled is back to "Approved".
+const activeShipment = (shipments, direction) =>
+  shipments.find((s) => s.direction === direction && s.status !== SHIPMENT_STATUS.CANCELLED);
+
 // Frontend-facing status labels, derived from RMA + repair + shipment state
 // (the frontend was built against a richer status vocabulary than the raw RMA_STATUS enum)
 export const deriveStatusLabel = (rma, repair, shipments) => {
   if (rma.status === RMA_STATUS.PENDING) return "Pending Approval";
   if (rma.status === RMA_STATUS.REJECTED) return "Rejected";
+  if (rma.status === RMA_STATUS.CANCELLED) return "Cancelled";
 
-  const outbound = shipments.find(
-    (s) => s.direction === SHIPMENT_DIRECTION.OUTBOUND,
-  );
+  const outbound = activeShipment(shipments, SHIPMENT_DIRECTION.OUTBOUND);
   if (outbound?.status === SHIPMENT_STATUS.DELIVERED) return "Completed";
 
   if (repair?.status === REPAIR_STATUS.PENDING)
@@ -26,9 +30,7 @@ export const deriveStatusLabel = (rma, repair, shipments) => {
     return "In Progress"; // repaired, awaiting/undergoing return shipment
   }
 
-  const inbound = shipments.find(
-    (s) => s.direction === SHIPMENT_DIRECTION.INBOUND,
-  );
+  const inbound = activeShipment(shipments, SHIPMENT_DIRECTION.INBOUND);
   if (inbound?.status === SHIPMENT_STATUS.DELIVERED) return "In Aeidth";
   if (inbound?.status === SHIPMENT_STATUS.OUT_FOR_DELIVERY)
     return "Out for Delivery";
@@ -53,7 +55,8 @@ const formatDateOnly = (date) => {
   });
 };
 
-const formatDate = (date) => {
+// Always shown in Indian time — the server itself usually runs in UTC
+export const formatDate = (date) => {
   if (!date) return null;
   return new Date(date).toLocaleString("en-IN", {
     day: "2-digit",
@@ -61,6 +64,7 @@ const formatDate = (date) => {
     year: "numeric",
     hour: "2-digit",
     minute: "2-digit",
+    timeZone: "Asia/Kolkata",
   });
 };
 
@@ -93,12 +97,16 @@ export const serializeShipment = (shipment, rma_number) => ({
   // raw fields for admin UI logic (e.g. deciding whether to show "Retry Pickup"/"Retry Shipment")
   awb_code: shipment.awb_code,
   pickup_error: shipment.pickup_error,
-  needs_pickup_retry:
-    shipment.status === SHIPMENT_STATUS.NOT_SHIPPED && !shipment.awb_code,
-  // mirrors CANCELLABLE_STATUSES in pickup.service.js — only inbound pickups not yet collected
-  can_cancel_pickup:
-    shipment.direction === SHIPMENT_DIRECTION.INBOUND &&
-    [SHIPMENT_STATUS.NOT_SHIPPED, SHIPMENT_STATUS.SCHEDULED].includes(shipment.status),
+  courier_status: shipment.courier_status || null, // raw courier wording, e.g. "RTO INITIATED"
+  pickup_scheduled_for: shipment.pickup_scheduled_for || null,
+  // NOT_SHIPPED = the courier booking (order → AWB → pickup) hasn't completed yet
+  needs_pickup_retry: shipment.status === SHIPMENT_STATUS.NOT_SHIPPED,
+  // mirrors CANCELLABLE_STATUSES in shipment-status.js (either direction)
+  can_cancel_pickup: [
+    SHIPMENT_STATUS.NOT_SHIPPED,
+    SHIPMENT_STATUS.SCHEDULED,
+    SHIPMENT_STATUS.FAILED_DELIVERY,
+  ].includes(shipment.status),
   return_address_same_as_pickup: shipment.return_address_same_as_pickup,
   return_address_line1: shipment.return_address_line1,
   return_address_city: shipment.return_address_city,
@@ -125,7 +133,7 @@ const serializeAttachment = (attachment) => ({
 const buildStatusHistory = (rma, repair, shipments) => {
   const history = [
     {
-      date: formatDate(rma.created_at),
+      at: rma.created_at,
       status: "Submitted",
       description: "RMA submitted by dealer",
       by: "Dealer",
@@ -137,13 +145,22 @@ const buildStatusHistory = (rma, repair, shipments) => {
     rma.status === RMA_STATUS.REJECTED
   ) {
     history.push({
-      date: formatDate(rma.updated_at),
+      at: rma.updated_at,
       status: rma.status === RMA_STATUS.APPROVED ? "Approved" : "Rejected",
       description:
         rma.status === RMA_STATUS.APPROVED
           ? "RMA approved"
           : `RMA rejected${rma.rejection_reason ? `: ${rma.rejection_reason}` : ""}`,
       by: "Admin",
+    });
+  }
+
+  if (rma.status === RMA_STATUS.CANCELLED) {
+    history.push({
+      at: rma.cancelled_at || rma.updated_at,
+      status: "Cancelled",
+      description: `RMA cancelled by dealer${rma.cancellation_reason ? `: ${rma.cancellation_reason}` : ""}`,
+      by: "Dealer",
     });
   }
 
@@ -155,7 +172,7 @@ const buildStatusHistory = (rma, repair, shipments) => {
     if (shipment.status_history?.length) {
       for (const entry of shipment.status_history) {
         history.push({
-          date: formatDate(entry.created_at),
+          at: entry.created_at,
           status: shipmentStatusLabel(entry.status),
           description: `${leg} shipment: ${shipmentStatusLabel(entry.status)}`,
           by: "System",
@@ -165,7 +182,7 @@ const buildStatusHistory = (rma, repair, shipments) => {
       // Fallback for shipments recorded before shipment_status_history existed
       if (shipment.shipped_at) {
         history.push({
-          date: formatDate(shipment.shipped_at),
+          at: shipment.shipped_at,
           status: "Shipped",
           description: `${leg} shipment picked up`,
           by: "System",
@@ -173,7 +190,7 @@ const buildStatusHistory = (rma, repair, shipments) => {
       }
       if (shipment.delivered_at) {
         history.push({
-          date: formatDate(shipment.delivered_at),
+          at: shipment.delivered_at,
           status: "Delivered",
           description: `${leg} shipment delivered`,
           by: "System",
@@ -184,7 +201,7 @@ const buildStatusHistory = (rma, repair, shipments) => {
 
   if (repair?.started_at) {
     history.push({
-      date: formatDate(repair.started_at),
+      at: repair.started_at,
       status: "Under Repair",
       description: `Repair started${repair.technician_name ? ` by ${repair.technician_name}` : ""}`,
       by: "Admin",
@@ -192,7 +209,7 @@ const buildStatusHistory = (rma, repair, shipments) => {
   }
   if (repair?.completed_at) {
     history.push({
-      date: formatDate(repair.completed_at),
+      at: repair.completed_at,
       status:
         repair.status === REPAIR_STATUS.UNREPAIRABLE
           ? "Unrepairable"
@@ -202,18 +219,17 @@ const buildStatusHistory = (rma, repair, shipments) => {
     });
   }
 
-  return history.sort((a, b) => new Date(a.date) - new Date(b.date));
+  // Sort on the real timestamps, then format — formatted strings like
+  // "20 Nov 2026, 03:45 pm" don't parse back into dates reliably.
+  return history
+    .sort((a, b) => new Date(a.at) - new Date(b.at))
+    .map(({ at, ...entry }) => ({ date: formatDate(at), ...entry }));
 };
 
 // Serializes a bare RMA row for list views (my-rmas, admin list) — no sub-resources
 export const serializeRmaSummary = (rma, repair, shipments) => {
-  const inbound = shipments.find(
-    (s) => s.direction === SHIPMENT_DIRECTION.INBOUND,
-  );
-  const needsPickupRetry =
-    inbound &&
-    inbound.status === SHIPMENT_STATUS.NOT_SHIPPED &&
-    !inbound.awb_code;
+  const inbound = activeShipment(shipments, SHIPMENT_DIRECTION.INBOUND);
+  const needsPickupRetry = inbound && inbound.status === SHIPMENT_STATUS.NOT_SHIPPED;
 
   return {
     id: rma.id,
@@ -242,6 +258,11 @@ export const serializeRmaDetail = (
   issue_type: rma.issue_type,
   issue_description: rma.issue_description,
   rejection_reason: rma.status === RMA_STATUS.REJECTED ? rma.rejection_reason : null,
+  cancellation_reason: rma.status === RMA_STATUS.CANCELLED ? rma.cancellation_reason : null,
+  // mirrors cancelRmaByDealer: pending, or approved with no live shipment yet
+  can_cancel:
+    rma.status === RMA_STATUS.PENDING ||
+    (rma.status === RMA_STATUS.APPROVED && !shipments.some((s) => s.status !== SHIPMENT_STATUS.CANCELLED)),
   created_at: formatDate(rma.created_at),
   updated_at: formatDate(rma.updated_at),
   status_history: buildStatusHistory(rma, repair, shipments),

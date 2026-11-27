@@ -4,7 +4,7 @@ import app from "./src/app.js";
 import pool from "./src/config/db.js";
 import logger from "./src/config/logger.js";
 import { env } from "./src/config/env.js";
-import { initSocket } from "./src/config/socket.js";
+import { initSocket, closeSocket } from "./src/config/socket.js";
 
 // A single uncaught async error anywhere in the app must not silently crash
 // the process (Node terminates on unhandled rejections by default since v15)
@@ -29,14 +29,27 @@ process.on("uncaughtException", (error) => {
     .finally(() => process.exit(1));
 });
 
+let shuttingDown = false;
 const shutdown = async (signal) => {
+  if (shuttingDown) return; // a second Ctrl+C / SIGTERM while already stopping
+  shuttingDown = true;
   logger.info(`${signal} received — shutting down gracefully`);
-  if (httpServer) {
-    await new Promise((resolve) => httpServer.close(resolve));
+  // Hard stop if something hangs (PM2 kills after its own kill_timeout anyway)
+  const forceExit = setTimeout(() => process.exit(1), 7000);
+  forceExit.unref();
+  try {
+    // io.close() also closes the underlying HTTP server and its open websockets
+    await closeSocket();
+    if (httpServer?.listening) {
+      await new Promise((resolve) => httpServer.close(resolve));
+    }
+    await pool.end();
+    logger.info("Shutdown complete");
+    process.exit(0);
+  } catch (error) {
+    logger.error(`Shutdown error: ${error.message}`);
+    process.exit(1);
   }
-  await pool.end();
-  logger.info("Shutdown complete");
-  process.exit(0);
 };
 
 process.on("SIGTERM", () => shutdown("SIGTERM"));

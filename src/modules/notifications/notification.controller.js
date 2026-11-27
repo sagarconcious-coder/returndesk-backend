@@ -1,3 +1,4 @@
+import { parsePaging } from "../../common/utils/paging.util.js";
 import { successResponse } from "../../common/utils/response.util.js";
 import { NOTIFICATION_TYPE } from "../../common/constants/status.constants.js";
 import {
@@ -18,6 +19,8 @@ const UI_TYPE_MAP = {
   [NOTIFICATION_TYPE.REPAIR_UNREPAIRABLE]: "rejected",
   [NOTIFICATION_TYPE.SHIPMENT_UPDATED]: "pickup",
   [NOTIFICATION_TYPE.RMA_CREATED]: "new",
+  [NOTIFICATION_TYPE.SHIPMENT_PROBLEM]: "rejected",
+  [NOTIFICATION_TYPE.RMA_CANCELLED]: "rejected",
 };
 
 const serializeNotification = (n) => ({
@@ -30,9 +33,11 @@ const serializeNotification = (n) => ({
     year: "numeric",
     hour: "2-digit",
     minute: "2-digit",
+    timeZone: "Asia/Kolkata",
   }),
   type: UI_TYPE_MAP[n.type] || "pickup",
   read: n.is_read,
+  rma_id: n.reference_id || null, // lets the UI link to the related RMA
 });
 
 // GET /api/notifications?unread=true
@@ -40,7 +45,7 @@ export const getMyNotificationsController = async (req, res, next) => {
   try {
     const dealer_id = req.user?.dealerId || req.user?.dealer_id;
     const unreadOnly = req.query.unread === "true";
-    const notifications = await getMyNotifications(dealer_id, unreadOnly);
+    const notifications = await getMyNotifications(dealer_id, unreadOnly, parsePaging(req.query, { defaultLimit: 100 }));
     successResponse(res, notifications, "Notifications fetched successfully");
   } catch (error) {
     next(error);
@@ -51,7 +56,7 @@ export const getMyNotificationsController = async (req, res, next) => {
 export const getMyNotificationsUiController = async (req, res, next) => {
   try {
     const dealer_id = req.user?.dealerId || req.user?.dealer_id;
-    const notifications = await getMyNotifications(dealer_id, false);
+    const notifications = await getMyNotifications(dealer_id, false, parsePaging(req.query, { defaultLimit: 100 }));
     successResponse(
       res,
       notifications.map(serializeNotification),
@@ -100,7 +105,7 @@ export const markAllNotificationsReadController = async (req, res, next) => {
 export const getAdminNotificationsController = async (req, res, next) => {
   try {
     const unreadOnly = req.query.unread === "true";
-    const notifications = await getAdminNotifications(unreadOnly);
+    const notifications = await getAdminNotifications(unreadOnly, parsePaging(req.query, { defaultLimit: 100 }));
     successResponse(
       res,
       notifications.map(serializeNotification),

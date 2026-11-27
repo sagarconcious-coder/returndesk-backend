@@ -39,6 +39,14 @@ const parseDateField = (value, field) => {
   return str;
 };
 
+// Optional positive number with an upper bound (parcel weight / dimensions); "" → null
+const parsePackageField = (value, field, max) => {
+  if (value === undefined || value === null || value === "") return null;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0 || n > max) throw badRequest(`${field} must be a number between 0 and ${max}`);
+  return Math.round(n * 100) / 100;
+};
+
 // Validates + normalises admin input for create / update / bulk rows. Throws a 400 on the first problem.
 export const normalizeProductInput = (data = {}) => {
   const serial_number = optionalString(data.serial_number);
@@ -80,6 +88,11 @@ export const normalizeProductInput = (data = {}) => {
     dispatch_mode,
     courier_name: optionalString(data.courier_name),
     tracking_number: optionalString(data.tracking_number),
+    // Packed parcel size, sent to the courier (empty → SHIPMENT_DEFAULT_* from the environment)
+    weight_kg: parsePackageField(data.weight_kg, "weight_kg", 100),
+    length_cm: parsePackageField(data.length_cm, "length_cm", 300),
+    breadth_cm: parsePackageField(data.breadth_cm, "breadth_cm", 300),
+    height_cm: parsePackageField(data.height_cm, "height_cm", 300),
   };
 };
 

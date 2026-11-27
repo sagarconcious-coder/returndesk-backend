@@ -1,3 +1,4 @@
+import { pagingSql } from "../../common/utils/paging.util.js";
 import pool from "../../config/db.js";
 
 export const createNotification = async ({
@@ -17,13 +18,14 @@ export const createNotification = async ({
   return result.rows[0];
 };
 
-export const getNotificationsByDealerId = async (dealer_id, unreadOnly = false) => {
+export const getNotificationsByDealerId = async (dealer_id, unreadOnly = false, paging) => {
   let query = `SELECT * FROM notifications WHERE dealer_id = $1`;
   const params = [dealer_id];
   if (unreadOnly) {
     query += ` AND is_read = false`;
   }
   query += ` ORDER BY created_at DESC`;
+  query += pagingSql(params, paging);
 
   const result = await pool.query(query, params);
   return result.rows;
@@ -46,14 +48,16 @@ export const markAllNotificationsRead = async (dealer_id) => {
   );
 };
 
-export const getAdminNotifications = async (unreadOnly = false) => {
+export const getAdminNotifications = async (unreadOnly = false, paging) => {
+  const params = [];
   let query = `SELECT * FROM notifications WHERE recipient_role = 'ADMIN'`;
   if (unreadOnly) {
     query += ` AND is_read = false`;
   }
   query += ` ORDER BY created_at DESC`;
+  query += pagingSql(params, paging);
 
-  const result = await pool.query(query);
+  const result = await pool.query(query, params);
   return result.rows;
 };
 

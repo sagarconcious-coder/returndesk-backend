@@ -7,6 +7,7 @@ import {
   createShipmentController,
   getAllShipmentsController,
   getShipmentsByRmaIdController,
+  getPickupQueueController,
   requestPickupForRmasController,
   retryPickupForShipmentController,
   retryOutboundShipmentController,
@@ -14,6 +15,7 @@ import {
   shiprocketWebhookController,
   updateShipmentController,
 } from "./shipment.controller.js";
+import { webhookLimiter } from "../../common/middleware/rateLimit.middleware.js";
 
 // Admin routes — require valid JWT
 const router = express.Router();
@@ -25,7 +27,11 @@ router.get("/", authenticate, requireAdmin, getAllShipmentsController);
 ///////////////////////////////////// Shiprocket itself, verified by shared secret
 ///////////////////////////////////// instead of admin JWT. Registered before the
 ///////////////////////////////////// "/:rma_id" catch-all below so it isn't swallowed by it.
-router.post("/webhook/shiprocket", shiprocketWebhookController);
+router.post("/webhook/shiprocket", webhookLimiter, shiprocketWebhookController);
+
+///////////////////////////////////// 0c) approved RMAs awaiting pickup, grouped by dealer
+///////////////////////////////////// (before "/:rma_id" so it isn't swallowed by it)
+router.get("/awaiting-pickup", authenticate, requireAdmin, getPickupQueueController);
 
 ///////////////////////////////////// 1) pickup request endpoint
 router.post(

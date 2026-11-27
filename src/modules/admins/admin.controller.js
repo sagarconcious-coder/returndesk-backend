@@ -9,6 +9,8 @@ import {
   changeMyPassword as changeAdminPassword,
   forgotPassword as forgotAdminPassword,
   resetPassword as resetAdminPassword,
+  getMyProfile,
+  updateMyProfile,
 } from "./admin.service.js";
 import { successResponse } from "../../common/utils/response.util.js";
 
@@ -144,6 +146,27 @@ export const resetAdminPasswordController = async (req, res, next) => {
     const { email, otp, new_password } = req.body;
     const result = await resetAdminPassword(email, otp, new_password);
     successResponse(res, result, "Password reset successfully");
+  } catch (error) {
+    next(error);
+  }
+};
+
+///////////////////////////////// My profile
+// GET /api/admin/profile
+export const getMyAdminProfileController = async (req, res, next) => {
+  try {
+    const profile = await getMyProfile(req.user.admin_id);
+    successResponse(res, profile, "Profile fetched successfully");
+  } catch (error) {
+    next(error);
+  }
+};
+
+// PUT /api/admin/profile  { name }
+export const updateMyAdminProfileController = async (req, res, next) => {
+  try {
+    const profile = await updateMyProfile(req.user.admin_id, { name: req.body?.name });
+    successResponse(res, profile, "Profile updated successfully");
   } catch (error) {
     next(error);
   }

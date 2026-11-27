@@ -1,4 +1,5 @@
-import { PutObjectCommand, HeadObjectCommand, CopyObjectCommand } from "@aws-sdk/client-s3";
+import { PutObjectCommand, HeadObjectCommand, CopyObjectCommand, DeleteObjectsCommand } from "@aws-sdk/client-s3";
+import logger from "../../config/logger.js";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { randomUUID } from "crypto";
 import s3 from "../../config/s3.js";
@@ -36,7 +37,7 @@ const sanitizeFileName = (fileName) => {
   return baseName.replace(/[^a-zA-Z0-9._-]/g, "_");
 };
 //-----------------------////////////////////////////// Main function (create presign upload)
-export const createPresignedUpload = async (dealerId, fileName, contentType) => {
+export const createPresignedUpload = async (dealerId, fileName, contentType, fileSize) => {
   if (!ALLOWED_CONTENT_TYPES.has(contentType)) {
     const error = new Error(`Unsupported file type: ${contentType}. Allowed: images, PDF, MP4/MOV video, and WebM/MP4 audio notes.`);
     error.statusCode = 400;
@@ -48,6 +49,9 @@ export const createPresignedUpload = async (dealerId, fileName, contentType) => 
     Bucket: env.S3_BUCKET,
     Key: key,
     ContentType: contentType,
+    // Signed into the URL: S3 rejects an upload whose size differs from what was
+    // declared (and checked against MAX_UPLOAD_SIZE), so oversize files never land.
+    ...(fileSize ? { ContentLength: fileSize } : {}),
   });
   const upload_url = await getSignedUrl(s3, command, { expiresIn: 300 });
   const file_url = `${env.S3_PUBLIC_URL}/${key}`;
@@ -108,7 +112,24 @@ export const verifyUploadedAttachments = async (dealerId, attachments = []) => {
         file_name,
         kind: kind === "audio" ? "audio" : "file",
         file_url: `${env.S3_PUBLIC_URL}/${finalKey}`,
+        key: finalKey,
       };
     }),
   );
+};
+
+// Best-effort removal of attachment copies that ended up not belonging to any RMA
+// (e.g. the RMA insert failed after the files were moved out of tmp/).
+export const deleteAttachmentObjects = async (keys = []) => {
+  if (!keys.length) return;
+  try {
+    await s3.send(
+      new DeleteObjectsCommand({
+        Bucket: env.S3_BUCKET,
+        Delete: { Objects: keys.map((Key) => ({ Key })), Quiet: true },
+      }),
+    );
+  } catch (error) {
+    logger.error(`Failed to clean up orphaned attachments (${keys.join(", ")}): ${error.message}`);
+  }
 };

@@ -12,6 +12,8 @@ export const corsOriginCheck = (origin, callback) => {
   if (!origin || (allowLocal && LOCAL_ORIGIN_RE.test(origin)) || env.ALLOWED_ORIGINS.includes(origin)) {
     callback(null, true);
   } else {
-    callback(new Error("Not allowed by CORS"));
+    const error = new Error("Not allowed by CORS");
+    error.statusCode = 403; // a client/config problem, not a server error
+    callback(error);
   }
 };

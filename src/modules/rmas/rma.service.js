@@ -2,7 +2,8 @@ import logger from "../../config/logger.js";
 import pool from "../../config/db.js";
 import { WARRANTY_STATUS } from "./rma.schema.js";
 import { RMA_STATUS, DEALER_STATUS } from "../../common/constants/status.constants.js";
-import { verifyUploadedAttachments } from "../uploads/uploads.service.js";
+import { verifyUploadedAttachments, deleteAttachmentObjects } from "../uploads/uploads.service.js";
+import { requireText, badRequest } from "../../common/utils/validation.util.js";
 const MAX_ATTACHMENTS = 6; // 5 files + 1 optional audio note, matches frontend limit
 import {
   createRma as createRmaInRepo,
@@ -16,10 +17,17 @@ import {
   updateRmaStatus,
   findOpenRmaBySerial,
   lockSerialForRmaCreation,
+  cancelRmaByDealer,
 } from "./rma.repository.js";
 import { getDealerById } from "../dealers/dealer.repository.js";
 import { verifyProductBySerial } from "../products/product.service.js";
-import { notifyRmaApproved, notifyRmaRejected, notifyAdminNewRma } from "../notifications/notification.service.js";
+import {
+  notifyRmaApproved,
+  notifyRmaRejected,
+  notifyAdminNewRma,
+  notifyAdminRmaCancelled,
+} from "../notifications/notification.service.js";
+import { optionalText } from "../../common/utils/validation.util.js";
 import { getRepairByRmaIdOrNull } from "../repairs/repair.service.js";
 import { getShipmentsByRmaIdWithHistory } from "../shipments/shipment.service.js";
 import { getRepairsByRmaIds } from "../repairs/repair.repository.js";
@@ -48,8 +56,6 @@ const assertNoOpenRma = async (product_serial, dealer_id, client) => {
 export const createRma = async (dealer_id, rmaData) => {
   const {
     product_serial,
-    issue_type,
-    issue_description,
     attachments,
     pickup_same_as_profile = true,
     pickup_address_line1,
@@ -70,10 +76,20 @@ export const createRma = async (dealer_id, rmaData) => {
     throw error;
   }
 
+  ////////////////// 1b. Validate the free-text input up front (column limits → 400, not a DB 500)
+  const issue_type = requireText(rmaData.issue_type, "issue_type", 50);
+  const issue_description = requireText(rmaData.issue_description, "issue_description", 5000);
+  if (attachments !== undefined && attachments !== null && !Array.isArray(attachments)) {
+    throw badRequest("attachments must be an array");
+  }
   if (attachments?.length > MAX_ATTACHMENTS) {
     const error = new Error(`Too many attachments — maximum is ${MAX_ATTACHMENTS}`);
     error.statusCode = 400;
     throw error;
+  }
+  for (const attachment of attachments || []) {
+    if (!attachment || typeof attachment !== "object") throw badRequest("Each attachment must be an object");
+    requireText(attachment.file_name, "attachment file_name", 255);
   }
 
   ///////////////// 2. verify warranty against the products registry — never trust client.
@@ -153,6 +169,9 @@ export const createRma = async (dealer_id, rmaData) => {
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK");
+    // The files were already copied out of tmp/ (where the lifecycle rule would have
+    // expired them) — remove the copies so they don't linger with no RMA pointing at them.
+    await deleteAttachmentObjects(verifiedAttachments.map((a) => a.key));
     throw error;
   } finally {
     client.release();
@@ -184,15 +203,15 @@ export const getRmaById = async (id, requesting_dealer_id = null) => {
 
 // C) getRmasByDealerId(dealer_id, status)
 // → returns a dealer's RMAs as list-view summaries (frontend-facing field names + derived status)
-export const getRmasByDealerId = async (dealer_id, status = null) => {
-  const rmas = await getRmasByDealerIdFromRepo(dealer_id, status);
+export const getRmasByDealerId = async (dealer_id, status = null, paging) => {
+  const rmas = await getRmasByDealerIdFromRepo(dealer_id, status, paging);
   return serializeRmasForList(rmas);
 };
 
 // D) getAllRmas(status,dealer_id)
 // → admin: returns all RMAs as list-view summaries, optionally filtered by status and/or dealer_id
-export const getAllRmas = async (status = null, dealer_id = null) => {
-  const rmas = await getAllRmasFromRepo(status, dealer_id);
+export const getAllRmas = async (status = null, dealer_id = null, paging) => {
+  const rmas = await getAllRmasFromRepo(status, dealer_id, paging);
   return serializeRmasForList(rmas);
 };
 
@@ -258,17 +277,28 @@ export const getRmaDetail = async (identifier, requesting_dealer_id = null) => {
 // H) getDashboardStats(dealer_id)
 // → counts a dealer's RMAs by derived status label, for the dashboard stat cards
 export const getDashboardStats = async (dealer_id) => {
-  const rmas = await getRmasByDealerIdFromRepo(dealer_id);
+  const rmas = await getRmasByDealerIdFromRepo(dealer_id, null, { limit: 100000, offset: 0 });
   const rows = await loadRepairsAndShipments(rmas);
   const withStatus = rows.map(({ rma, repair, shipments }) => deriveStatusLabel(rma, repair, shipments));
 
+  // Every status lands in exactly one card, so the cards always add up to the total:
+  // approved-but-not-yet-collected counts as pending pickup; anything with the courier,
+  // at Aeidth or on its way back counts as in progress.
+  const PENDING_PICKUP = ["Approved", "Pending Pickup", "Pickup Scheduled"];
+  const count = (pred) => withStatus.filter(pred).length;
+  const pendingApproval = count((s) => s === "Pending Approval");
+  const completed = count((s) => s === "Completed");
+  const rejected = count((s) => s === "Rejected");
+  const cancelled = count((s) => s === "Cancelled");
+  const pendingPickup = count((s) => PENDING_PICKUP.includes(s));
   return {
     total: withStatus.length,
-    pendingApproval: withStatus.filter((s) => s === "Pending Approval").length,
-    inProgress: withStatus.filter((s) => s === "In Progress" || s === "Under Repair").length,
-    completed: withStatus.filter((s) => s === "Completed").length,
-    rejected: withStatus.filter((s) => s === "Rejected").length,
-    pendingPickup: withStatus.filter((s) => s === "Pending Pickup" || s === "Pickup Scheduled").length,
+    pendingApproval,
+    inProgress: withStatus.length - pendingApproval - completed - rejected - cancelled - pendingPickup,
+    completed,
+    rejected,
+    cancelled,
+    pendingPickup,
   };
 };
 
@@ -277,6 +307,38 @@ export const getDashboardStats = async (dealer_id) => {
 export const getRecentRmas = async (dealer_id, limit = 5) => {
   const rmas = await getRecentRmasByDealerId(dealer_id, limit);
   return serializeRmasForList(rmas);
+};
+
+// E0) cancelRma(identifier, dealer_id, reason)
+// → the dealer withdraws their own RMA: while PENDING, or APPROVED before any pickup
+//   has been requested. Frees the serial for a new RMA later.
+export const cancelRma = async (identifier, dealer_id, rawReason) => {
+  const reason = optionalText(rawReason, "reason", 1000);
+  const existing = await getRmaByIdOrNumber(identifier);
+  if (!existing) {
+    const error = new Error("RMA not found");
+    error.statusCode = 404;
+    throw error;
+  }
+  if (existing.dealer_id !== dealer_id) {
+    const error = new Error("Forbidden: you do not own this RMA");
+    error.statusCode = 403;
+    throw error;
+  }
+
+  const rma = await cancelRmaByDealer(existing.id, dealer_id, reason);
+  if (!rma) {
+    const error = new Error(
+      existing.status === RMA_STATUS.PENDING || existing.status === RMA_STATUS.APPROVED
+        ? "This RMA can't be cancelled any more — a pickup has already been arranged. Please contact AEIDTH support."
+        : `This RMA is already ${existing.status.toLowerCase()}`,
+    );
+    error.statusCode = 409;
+    throw error;
+  }
+  logger.info(`RMA cancelled by dealer: ${rma.rma_number}`);
+  await notifyAdminRmaCancelled(rma);
+  return rma;
 };
 
 // E) approveRma(id)
@@ -306,7 +368,9 @@ export const approveRma = async (id) => {
 
 // F) rejectRma(id, reason)
 // → sets RMA status to REJECTED with a reason — only allowed while it's still PENDING
-export const rejectRma = async (id, reason) => {
+export const rejectRma = async (id, rawReason) => {
+  // The dealer sees this reason — a rejection without one leaves them guessing
+  const reason = requireText(rawReason, "reason", 1000);
   const existing = await getRmaByIdOrNumber(id);
   if (!existing) {
     const error = new Error("RMA not found");

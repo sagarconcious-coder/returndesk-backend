@@ -1,3 +1,4 @@
+import { pagingSql } from "../../common/utils/paging.util.js";
 import pool from "../../config/db.js";
 
 ///////////////////////////////////////////// 0) Create INBOUND Shipment for Pickup
@@ -67,7 +68,7 @@ export const createShipment = async (rma_id, direction, returnAddress = {}) => {
 };
 
 //////////////////////////////////////// 1b) GET ALL SHIPMENTS (admin list), optionally filtered by status/direction
-export const getAllShipments = async (status = null, direction = null) => {
+export const getAllShipments = async (status = null, direction = null, paging) => {
   const params = [];
   const conditions = [];
   if (status) {
@@ -88,6 +89,7 @@ export const getAllShipments = async (status = null, direction = null) => {
     query += ` WHERE ${conditions.join(" AND ")}`;
   }
   query += ` ORDER BY rma_shipments.created_at DESC`;
+  query += pagingSql(params, paging);
   const result = await pool.query(query, params);
   return result.rows;
 };
@@ -112,14 +114,15 @@ export const getShipmentsByRmaIds = async (rma_ids) => {
 };
 
 //////////////////////////////////////// 2b) GET ALL SHIPMENTS FOR A DEALER (joined via rmas)
-export const getShipmentsByDealerId = async (dealer_id) => {
+export const getShipmentsByDealerId = async (dealer_id, paging) => {
+  const params = [dealer_id];
   const result = await pool.query(
     `SELECT rma_shipments.*, rmas.rma_number
      FROM rma_shipments
      JOIN rmas ON rmas.id = rma_shipments.rma_id
      WHERE rmas.dealer_id = $1
-     ORDER BY rma_shipments.created_at DESC`,
-    [dealer_id],
+     ORDER BY rma_shipments.created_at DESC` + pagingSql(params, paging),
+    params,
   );
   return result.rows;
 };
@@ -144,6 +147,14 @@ export const getShipmentById = async (id) => {
   const result = await pool.query(`SELECT * FROM rma_shipments WHERE id = $1`, [
     id,
   ]);
+  return result.rows[0];
+};
+
+//////////////////////////////////////// 3a) LOCK A SHIPMENT ROW for the rest of the transaction
+// Serialises concurrent status changes (duplicate webhooks, admin + webhook at once)
+// so the transition check and the write see the same current status.
+export const lockShipmentById = async (id, client) => {
+  const result = await client.query(`SELECT * FROM rma_shipments WHERE id = $1 FOR UPDATE`, [id]);
   return result.rows[0];
 };
 
@@ -184,9 +195,11 @@ export const updateShipment = async (id, fields, client = pool) => {
 };
 
 //////////////////////////////////////// 4b) STORE SHIPROCKET ORDER RESULT on a shipment
+// The AWB doubles as the tracking number dealers search by, and the assigned courier
+// as the carrier — filled in only if an admin hasn't already typed their own.
 export const setShipmentShiprocketInfo = async (
   id,
-  { shiprocket_shipment_id, shiprocket_order_id, awb_code },
+  { shiprocket_shipment_id, shiprocket_order_id, awb_code, courier_name },
   client = pool,
 ) => {
   const result = await client.query(
@@ -195,11 +208,13 @@ export const setShipmentShiprocketInfo = async (
     SET shiprocket_shipment_id = COALESCE($1, shiprocket_shipment_id),
         shiprocket_order_id = COALESCE($2, shiprocket_order_id),
         awb_code = COALESCE($3, awb_code),
+        tracking_number = COALESCE(tracking_number, $3),
+        carrier = COALESCE(carrier, $4),
         updated_at = NOW()
-    WHERE id = $4
+    WHERE id = $5
     RETURNING *
     `,
-    [shiprocket_shipment_id ?? null, shiprocket_order_id ?? null, awb_code ?? null, id],
+    [shiprocket_shipment_id ?? null, shiprocket_order_id ?? null, awb_code ?? null, courier_name ?? null, id],
   );
   return result.rows[0];
 };
@@ -223,10 +238,29 @@ export const getShipmentStatusHistory = async (shipment_id) => {
 
 //////////////////////////////////////// 4c) STORE/CLEAR the last pickup failure reason on a shipment
 // Pass a message to record a failure, or null/omit to clear it (e.g. once the AWB is finally assigned)
-export const setShipmentPickupError = async (id, pickup_error = null) => {
-  const result = await pool.query(
+export const setShipmentPickupError = async (id, pickup_error = null, client = pool) => {
+  const result = await client.query(
     `UPDATE rma_shipments SET pickup_error = $1, updated_at = NOW() WHERE id = $2 RETURNING *`,
     [pickup_error, id],
   );
   return result.rows[0];
+};
+
+//////////////////////////////////////// 4d) RECORD that Shiprocket booked the courier pickup
+export const setShipmentPickupBooked = async (id, { token, scheduled_for }) => {
+  const result = await pool.query(
+    `UPDATE rma_shipments
+        SET pickup_generated_at = NOW(), pickup_token = $1, pickup_scheduled_for = $2, updated_at = NOW()
+      WHERE id = $3 RETURNING *`,
+    [token ?? null, scheduled_for ?? null, id],
+  );
+  return result.rows[0];
+};
+
+//////////////////////////////////////// 4e) STORE the latest raw courier status text (from the webhook)
+export const setShipmentCourierStatus = async (id, courier_status) => {
+  await pool.query(`UPDATE rma_shipments SET courier_status = $1, updated_at = NOW() WHERE id = $2`, [
+    String(courier_status).slice(0, 100),
+    id,
+  ]);
 };

@@ -1,3 +1,4 @@
+import logger from "./logger.js";
 import fs from "fs";
 import pg from "pg";
 import dotenv from "dotenv";
@@ -36,7 +37,7 @@ const pool = new Pool({
 // dropped by the DB server) with no "error" listener registered crashes the
 // whole process. This just logs it; the pool recovers the connection itself.
 pool.on("error", (err) => {
-  console.error("Unexpected error on idle PG client", err);
+  logger.error(`Unexpected error on idle PG client: ${err.message}`);
 });
 
 export default pool;

@@ -1,3 +1,4 @@
+import { parsePaging } from "../../common/utils/paging.util.js";
 import { successResponse } from "../../common/utils/response.util.js";
 import {
   createRma,
@@ -9,6 +10,7 @@ import {
   rejectRma,
   getDashboardStats,
   getRecentRmas,
+  cancelRma,
 } from "./rma.service.js";
 import { getShipmentsByRmaId } from "../shipments/shipment.service.js";
 import { getRepairByRmaId } from "../repairs/repair.service.js";
@@ -53,6 +55,18 @@ export const getRmaByIdController = async (req, res, next) => {
     const dealer_id = req.user?.dealerId || req.user?.dealer_id;
     const rma = await getRmaDetail(id, dealer_id);
     successResponse(res, rma, "RMA fetched successfully");
+  } catch (error) {
+    next(error);
+  }
+};
+
+// POST /api/rmas/:id/cancel  { reason? }
+export const cancelRmaController = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const dealer_id = req.user?.dealerId || req.user?.dealer_id;
+    const rma = await cancelRma(id, dealer_id, req.body?.reason);
+    successResponse(res, rma, "RMA cancelled");
   } catch (error) {
     next(error);
   }
@@ -122,19 +136,20 @@ export const getRmasByDealerIdController = async (req, res, next) => {
   try {
     const { status } = req.query;
     const dealer_id = req.user.dealer_id;
-    const rmas = await getRmasByDealerId(dealer_id, status);
+    const rmas = await getRmasByDealerId(dealer_id, status, parsePaging(req.query));
     successResponse(res, rmas, "RMAs fetched successfully");
   } catch (error) {
     next(error);
   }
 };
 
-// GET /api/rmas/admin?status=PENDING&dealer_id=xyz
+// GET /api/admin/rmas?status=PENDING&dealer_id=xyz&limit=&offset=
 export const getAllRmasController = async (req, res, next) => {
   try {
-    const { status, dealerId } = req.query;
+    const { status } = req.query;
+    const dealerId = req.query.dealer_id || req.query.dealerId; // frontend sends dealer_id
 
-    const rmas = await getAllRmas(status, dealerId);
+    const rmas = await getAllRmas(status, dealerId, parsePaging(req.query));
     successResponse(res, rmas, "RMAs fetched successfully");
   } catch (error) {
     next(error);

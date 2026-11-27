@@ -1,3 +1,4 @@
+import { parsePaging } from "../../common/utils/paging.util.js";
 import { successResponse } from "../../common/utils/response.util.js";
 import {
   startRepair,
@@ -12,7 +13,7 @@ import {
 export const getAllRepairsController = async (req, res, next) => {
   try {
     const { status } = req.query;
-    const repairs = await getAllRepairs(status);
+    const repairs = await getAllRepairs(status, parsePaging(req.query));
     successResponse(res, repairs, "Repairs fetched successfully");
   } catch (error) {
     next(error);

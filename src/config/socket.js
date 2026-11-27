@@ -43,6 +43,7 @@ export const initSocket = (httpServer) => {
       socket.join(`dealer:${dealer_id}`);
     } else if (role === "admin" || role === "super_admin") {
       socket.join("admins");
+      socket.join(`admin:${socket.user.admin_id}`); // per-admin room, so one admin can be kicked
     }
     logger.info(`Socket connected: ${socket.id} (role=${role})`);
   });
@@ -51,3 +52,19 @@ export const initSocket = (httpServer) => {
 };
 
 export const getIO = () => io;
+
+// Drops every live socket of one account — used when it's deactivated / rejected or its
+// password changes. The handshake re-check then refuses the client's reconnect attempt.
+// kind: "dealer" | "admin"
+export const disconnectUserSockets = (kind, id) => {
+  if (!io || !id) return;
+  io.in(`${kind}:${id}`).disconnectSockets(true);
+};
+
+// Stops accepting socket connections and closes the open ones, so the HTTP
+// server's close() during shutdown isn't held open by long-lived websockets.
+export const closeSocket = () =>
+  new Promise((resolve) => {
+    if (!io) return resolve();
+    io.close(() => resolve());
+  });

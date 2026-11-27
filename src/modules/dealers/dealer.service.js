@@ -3,7 +3,9 @@ import logger from "../../config/logger.js";
 import bcrypt from "bcrypt";
 import { DEALER_STATUS, OTP_PURPOSE } from "../../common/constants/status.constants.js";
 import { generateOtp, getOtpExpiry, verifyOtpHash, hashOtp } from "../../common/utils/otp.util.js";
-import { sendOtpEmail, sendPasswordResetOtpEmail } from "../../common/utils/email.utils.js";
+import { sendOtpEmail, sendPasswordResetOtpEmail, sendDealerStatusEmail } from "../../common/utils/email.utils.js";
+import { normalizeEmail, requireEmail, requireText, optionalText, httpError } from "../../common/utils/validation.util.js";
+import { disconnectUserSockets } from "../../config/socket.js";
 import { assertValidNewPassword } from "../../common/utils/password.util.js";
 import { assertValidAddress, normalizeIndianMobile } from "../../common/utils/address.util.js";
 import {
@@ -13,6 +15,7 @@ import {
   markOtpVerified,
   createDealer,
   getDealerByEmail,
+  getDealerByEmailWithPassword,
   getAllDealers,
   getDealerById as getDealerByIdFromRepo,
   getDealerByIdWithPassword,
@@ -28,7 +31,8 @@ const MAX_OTP_ATTEMPTS = 5;
 // → generates OTP, saves to DB, logs it (no email service yet)
 const OTP_RESEND_COOLDOWN_SECONDS = 60;
 
-export const requestOtp = async (email) => {
+export const requestOtp = async (rawEmail) => {
+  const email = requireEmail(rawEmail);
   // 1. Block if dealer is already ACTIVE
   const dealer = await getDealerByEmail(email);
   if (dealer && dealer.status === DEALER_STATUS.ACTIVE) {
@@ -36,7 +40,10 @@ export const requestOtp = async (email) => {
     error.statusCode = 409;
     throw error;
   }
-  // 1 b)
+  /* 1 b) Check if there is any existing otp in the otps table 
+          and if there is , check if next otp is requested within 1min
+          if it is , block user from generating another one 
+  */
   const existingOtp = await getLatestOtp(email);
   if (existingOtp) {
     const secondsSinceLastSend = (Date.now() - new Date(existingOtp.last_sent_at).getTime()) / 1000;
@@ -51,15 +58,12 @@ export const requestOtp = async (email) => {
   }
 
   // 2. Generate OTP and expiry (10 min)
-  const otp = generateOtp(); //123456
+  const otp = generateOtp();
   const expiresAt = getOtpExpiry(10);
 
-  // 3. Persist OTP
-  await createOtp(email, hashOtp(email, OTP_PURPOSE.REGISTRATION, otp), expiresAt);
-
+  // 3. Send email first — if this fails, nothing is saved, so the
+  //    60s cooldown doesn't start and the user can retry immediately
   try {
-    // 4. Log OTP (replace with email integration later)
-    // logger.info(`OTP for ${email}: ${otp}`);
     await sendOtpEmail(email, otp);
   } catch {
     const emailError = new Error("Failed to send OTP email, Please Try again");
@@ -67,15 +71,18 @@ export const requestOtp = async (email) => {
     throw emailError;
   }
 
+  // 4. Persist OTP only after a successful send (this also sets last_sent_at)
+  await createOtp(email, hashOtp(email, OTP_PURPOSE.REGISTRATION, otp), expiresAt);
+
   return { message: "OTP sent", retryAfter: OTP_RESEND_COOLDOWN_SECONDS };
 };
 
 ///////////////////////////////////////////////////////////////////////////////////////  B) verifyOtp(email, otp)
 // → validates OTP, marks it verified, returns a short-lived JWT
-export const verifyOtp = async (email, otp) => {
-  // 1. Fetch the pending (unexpired, unverified) OTP record for this email,
-  //    regardless of whether the submitted code matches — we need it either
-  //    way to enforce the attempt cap.
+export const verifyOtp = async (rawEmail, otp) => {
+  const email = normalizeEmail(rawEmail);
+  if (!email || !otp) throw httpError("email and otp are required", 400);
+  // 1. Find the OTP row by email only (not by OTP), so we can count wrong tries.
   const otpRecord = await getPendingOtp(email);
   if (!otpRecord) {
     const error = new Error("Invalid or expired OTP");
@@ -90,14 +97,16 @@ export const verifyOtp = async (email, otp) => {
   }
 
   if (!verifyOtpHash(email, OTP_PURPOSE.REGISTRATION, otp, otpRecord.otp)) {
-    await incrementOtpAttempts(otpRecord.id);
+    // Atomic: only counts while under the limit, so parallel guesses can't overshoot it
+    const counted = await incrementOtpAttempts(otpRecord.id, MAX_OTP_ATTEMPTS);
+    if (!counted) throw httpError("Too many incorrect attempts — please request a new OTP", 429);
     const error = new Error("Invalid or expired OTP");
     error.statusCode = 400;
     throw error;
   }
 
-  // 2. Mark OTP as used so it cannot be replayed
-  await markOtpVerified(otpRecord.id);
+  // 2. Mark OTP as used so it cannot be replayed (fails if a parallel request already used it)
+  if (!(await markOtpVerified(otpRecord.id))) throw httpError("Invalid or expired OTP", 400);
 
   // 3. Issue a 15-min registration token
   const token = jwt.sign({ email, purpose: OTP_PURPOSE.REGISTRATION }, process.env.JWT_SECRET, { expiresIn: "15m" });
@@ -133,6 +142,9 @@ export const registerDealer = async (token, data) => {
     throw error;
   }
   assertValidNewPassword(data.password, "password");
+  const full_name = requireText(data.full_name, "full_name", 255);
+  const business_name = optionalText(data.business_name, "business_name", 255);
+  const gst_number = optionalText(data.gst_number, "gst_number", 15)?.toUpperCase() ?? null;
   // The registered address is the default pickup address for every RMA — it must be shippable
   assertValidAddress({ ...data, phone: data.mobile });
   const hashedPassword = await bcrypt.hash(data.password, 10);
@@ -141,6 +153,9 @@ export const registerDealer = async (token, data) => {
   try {
     const dealer = await createDealer({
       ...data,
+      full_name,
+      business_name,
+      gst_number,
       mobile: normalizeIndianMobile(data.mobile),
       pincode: String(data.pincode).trim(),
       email: decoded.email,
@@ -160,8 +175,8 @@ export const registerDealer = async (token, data) => {
 
 /////////////////////////////////////////////////////////////////////////////////////// D) getDealers(status)
 // → returns all dealers, optionally filtered by status: PENDING | ACTIVE | REJECTED
-export const getDealers = async (status = null) => {
-  return getAllDealers(status);
+export const getDealers = async (status = null, paging) => {
+  return getAllDealers(status, paging);
 };
 
 // E) getDealerById(id)
@@ -176,55 +191,62 @@ export const getDealerById = async (id) => {
   return dealer;
 };
 
+// Best-effort — an email failure must not undo the admin's decision
+const emailDealerStatus = (dealer, details) =>
+  sendDealerStatusEmail(dealer.email, { name: dealer.full_name, ...details }).catch((error) =>
+    logger.error(`Failed to send status email to dealer ${dealer.id}: ${error.message}`),
+  );
+
 // F) approveDealer(id)
-// → sets dealer status to ACTIVE
+// → sets dealer status to ACTIVE (from PENDING, or re-approves a REJECTED dealer)
 export const approveDealer = async (id) => {
+  const current = await getDealerById(id);
+  if (current.status === DEALER_STATUS.ACTIVE) throw httpError("Dealer is already active", 409);
+
   const dealer = await updateDealerStatus(id, DEALER_STATUS.ACTIVE, null);
-  if (!dealer) {
-    const error = new Error("Dealer not found");
-    error.statusCode = 404;
-    throw error;
-  }
+  if (!dealer) throw httpError("Dealer not found", 404);
+  await emailDealerStatus(dealer, { approved: true });
   return dealer;
 };
 
 // G) rejectDealer(id, reason)
-// → sets dealer status to REJECTED with a reason
-export const rejectDealer = async (id, reason) => {
+// → sets dealer status to REJECTED with a reason. Works on a PENDING registration
+//   and on an ACTIVE dealer (suspends them: their sessions end immediately).
+export const rejectDealer = async (id, rawReason) => {
+  const reason = requireText(rawReason, "reason", 1000);
+  const current = await getDealerById(id);
+  if (current.status === DEALER_STATUS.REJECTED) throw httpError("Dealer is already rejected", 409);
+
   const dealer = await updateDealerStatus(id, DEALER_STATUS.REJECTED, reason);
-  if (!dealer) {
-    const error = new Error("Dealer not found");
-    error.statusCode = 404;
-    throw error;
-  }
+  if (!dealer) throw httpError("Dealer not found", 404);
+  disconnectUserSockets("dealer", id);
+  await emailDealerStatus(dealer, { approved: false, reason });
   return dealer;
 };
 
 /////////////////////////////////////////////////////////////////////////////////////// loginDealer
 
 export const loginDealer = async (email, password) => {
-  const dealer = await getDealerByEmail(email);
+  const dealer = await getDealerByEmailWithPassword(normalizeEmail(email));
 
-  //// A) If dealer doens't exist
-  if (!dealer) {
+  //// A) Unknown email or wrong password — same message, so it doesn't reveal which emails exist
+  if (!dealer || !(await bcrypt.compare(String(password ?? ""), dealer.password))) {
     const error = new Error("Invalid email or password");
     error.statusCode = 401;
     throw error;
   }
-  //// B) If exists, but is not Active (pending)
-  if (dealer.status !== DEALER_STATUS.ACTIVE) {
-    const error = new Error("Account is not active yet");
-    error.statusCode = 401;
-    throw error;
-  }
 
-  //// C) Check password matches
-  const isMathch = await bcrypt.compare(password, dealer.password);
-  if (!isMathch) {
-    const error = new Error("Invalid email or password");
-    error.statusCode = 401;
-    throw error;
+  //// B) Correct password, but the account can't log in (yet) — now it's safe to say why
+  if (dealer.status === DEALER_STATUS.PENDING) {
+    throw httpError("Your account is awaiting admin approval", 403);
   }
+  if (dealer.status === DEALER_STATUS.REJECTED) {
+    throw httpError(
+      `Your account was not approved${dealer.rejection_reason ? `: ${dealer.rejection_reason}` : ""}. Please contact support.`,
+      403,
+    );
+  }
+  if (dealer.status !== DEALER_STATUS.ACTIVE) throw httpError("Account is not active", 403);
 
   const token = jwt.sign(
     {
@@ -279,6 +301,7 @@ export const updateMyProfile = async (dealer_id, data) => {
 
 /////////////////////////////////////////////////////////////////////////////////////// changeMyPassword(dealer_id, current_password, new_password)
 export const changeMyPassword = async (dealer_id, current_password, new_password) => {
+  if (!current_password) throw httpError("current_password is required", 400);
   assertValidNewPassword(new_password);
   const dealer = await getDealerByIdWithPassword(dealer_id);
   if (!dealer) {
@@ -296,6 +319,7 @@ export const changeMyPassword = async (dealer_id, current_password, new_password
 
   const hashedPassword = await bcrypt.hash(new_password, 10);
   await updateDealerPassword(dealer_id, hashedPassword);
+  disconnectUserSockets("dealer", dealer_id);
   return { message: "Password changed successfully" };
 };
 
@@ -313,7 +337,8 @@ const serializeProfile = (dealer) => ({
 
 ///////////////////////////////////// Forgot Password
 
-export const forgotPassword = async (email) => {
+export const forgotPassword = async (rawEmail) => {
+  const email = requireEmail(rawEmail);
   const dealer = await getDealerByEmail(email);
 
   if (!dealer || dealer.status !== DEALER_STATUS.ACTIVE) {
@@ -332,17 +357,17 @@ export const forgotPassword = async (email) => {
     }
   }
 
+  // Send first, store second (same as requestOtp): a failed send starts no cooldown
   const otp = generateOtp();
   const expiresAt = getOtpExpiry(10);
-  await createOtp(email, hashOtp(email, OTP_PURPOSE.PASSWORD_RESET, otp), expiresAt, OTP_PURPOSE.PASSWORD_RESET);
-
   try {
     await sendPasswordResetOtpEmail(email, otp);
-  } catch (error) {
+  } catch {
     const emailError = new Error("Failed to send OTP email, please try again");
     emailError.statusCode = 502;
     throw emailError;
   }
+  await createOtp(email, hashOtp(email, OTP_PURPOSE.PASSWORD_RESET, otp), expiresAt, OTP_PURPOSE.PASSWORD_RESET);
 
   return {
     message: "If that email exists , an OTP has been sent",
@@ -350,7 +375,9 @@ export const forgotPassword = async (email) => {
   };
 };
 
-export const resetPassword = async (email, otp, new_password) => {
+export const resetPassword = async (rawEmail, otp, new_password) => {
+  const email = normalizeEmail(rawEmail);
+  if (!email || !otp) throw httpError("email and otp are required", 400);
   assertValidNewPassword(new_password);
   const otpRecord = await getPendingOtp(email, OTP_PURPOSE.PASSWORD_RESET);
   if (!otpRecord) {
@@ -365,16 +392,19 @@ export const resetPassword = async (email, otp, new_password) => {
     throw error;
   }
   if (!verifyOtpHash(email, OTP_PURPOSE.PASSWORD_RESET, otp, otpRecord.otp)) {
-    await incrementOtpAttempts(otpRecord.id);
+    const counted = await incrementOtpAttempts(otpRecord.id, MAX_OTP_ATTEMPTS);
+    if (!counted) throw httpError("Too many incorrect attempts- please request a new OTP", 429);
     const error = new Error("Invalid or expired OTP");
     error.statusCode = 400;
     throw error;
   }
-  await markOtpVerified(otpRecord.id);
+  if (!(await markOtpVerified(otpRecord.id))) throw httpError("Invalid or expired OTP", 400);
 
   const dealer = await getDealerByEmail(email);
+  if (!dealer || dealer.status !== DEALER_STATUS.ACTIVE) throw httpError("Invalid or expired OTP", 400);
   const hashedPassword = await bcrypt.hash(new_password, 10);
   await updateDealerPassword(dealer.id, hashedPassword);
+  disconnectUserSockets("dealer", dealer.id);
 
   return { message: "Password reset successfully" };
 };

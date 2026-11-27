@@ -9,6 +9,8 @@ import {
   updateAdminStatus as updateAdminStatusInRepo,
   getAdminByIdWithPassword,
   updateAdminPassword,
+  getAdminById,
+  updateAdminName,
 } from "./admin.repository.js";
 import {
   createOtp,
@@ -26,6 +28,8 @@ import {
 import { generateOtp, getOtpExpiry, hashOtp, verifyOtpHash } from "../../common/utils/otp.util.js";
 import { sendPasswordResetOtpEmail } from "../../common/utils/email.utils.js";
 import { assertValidNewPassword } from "../../common/utils/password.util.js";
+import { normalizeEmail, requireEmail, requireText } from "../../common/utils/validation.util.js";
+import { disconnectUserSockets } from "../../config/socket.js";
 
 const MAX_OTP_ATTEMPTS = 5;
 const OTP_RESEND_COOLDOWN_SECONDS = 60;
@@ -37,10 +41,19 @@ const httpError = (message, statusCode) => {
   return err;
 };
 
+// Accepts "admin" / "SUPER_ADMIN" / "super_admin"...; returns the DB enum value or throws 400
+const parseRole = (role) => {
+  const value = String(role ?? "").trim().toUpperCase();
+  if (!Object.values(ADMIN_ROLE).includes(value)) {
+    throw httpError(`role must be one of: ${Object.values(ADMIN_ROLE).join(", ")}`, 400);
+  }
+  return value;
+};
+
 //////////////////////////////////////////////////////// LOGIN ADMIN
 export async function loginAdmin(email, password) {
   /////////////// 1) Check if admin exists
-  const admin = await getAdminByEmail(email);
+  const admin = await getAdminByEmail(normalizeEmail(email));
   if (!admin) {
     const err = new Error("Invalid email or password");
     err.statusCode = 401;
@@ -75,6 +88,26 @@ export async function loginAdmin(email, password) {
   return { token, name: admin.name };
 }
 
+//////////////////////////////////////////////////////// MY PROFILE (logged-in admin)
+// Name only is editable — the email is the login and the account-recovery address.
+const serializeAdminProfile = (admin) => ({
+  name: admin.name,
+  email: admin.email,
+  role: admin.role,
+});
+
+export const getMyProfile = async (admin_id) => {
+  const admin = await getAdminById(admin_id);
+  if (!admin) throw httpError("Admin not found", 404);
+  return serializeAdminProfile(admin);
+};
+
+export const updateMyProfile = async (admin_id, { name } = {}) => {
+  const admin = await updateAdminName(admin_id, requireText(name, "name", 255));
+  if (!admin) throw httpError("Admin not found", 404);
+  return serializeAdminProfile(admin);
+};
+
 //////////////////////////////////////////////////////// CHANGE MY PASSWORD (logged-in admin)
 export const changeMyPassword = async (admin_id, current_password, new_password) => {
   if (!current_password) throw httpError("current_password is required", 400);
@@ -88,13 +121,14 @@ export const changeMyPassword = async (admin_id, current_password, new_password)
 
   const hashed = await bcrypt.hash(new_password, 10);
   await updateAdminPassword(admin_id, hashed);
+  disconnectUserSockets("admin", admin_id);
   return { message: "Password changed successfully — please log in again" };
 };
 
 //////////////////////////////////////////////////////// FORGOT PASSWORD (admin) — sends an OTP
 // Uses its own OTP purpose so an admin reset OTP can never be used on the dealer reset endpoint.
-export const forgotPassword = async (email) => {
-  if (!email) throw httpError("email is required", 400);
+export const forgotPassword = async (rawEmail) => {
+  const email = requireEmail(rawEmail);
   const admin = await getAdminByEmail(email);
 
   // Same response whether or not the account exists — don't reveal which emails are admins
@@ -111,7 +145,14 @@ export const forgotPassword = async (email) => {
     }
   }
 
+  // Send first, store second: if the email can't be sent, no cooldown starts and the
+  // previous OTP (if any) stays valid.
   const otp = generateOtp();
+  try {
+    await sendPasswordResetOtpEmail(email, otp);
+  } catch {
+    throw httpError("Failed to send OTP email, please try again", 502);
+  }
   await createOtp(
     email,
     hashOtp(email, OTP_PURPOSE.ADMIN_PASSWORD_RESET, otp),
@@ -119,17 +160,12 @@ export const forgotPassword = async (email) => {
     OTP_PURPOSE.ADMIN_PASSWORD_RESET,
   );
 
-  try {
-    await sendPasswordResetOtpEmail(email, otp);
-  } catch {
-    throw httpError("Failed to send OTP email, please try again", 502);
-  }
-
   return { message: RESET_GENERIC_MESSAGE, retryAfter: OTP_RESEND_COOLDOWN_SECONDS };
 };
 
 //////////////////////////////////////////////////////// RESET PASSWORD (admin) — verifies OTP, sets new password
-export const resetPassword = async (email, otp, new_password) => {
+export const resetPassword = async (rawEmail, otp, new_password) => {
+  const email = normalizeEmail(rawEmail);
   if (!email || !otp) throw httpError("email and otp are required", 400);
   assertValidNewPassword(new_password);
 
@@ -139,16 +175,20 @@ export const resetPassword = async (email, otp, new_password) => {
     throw httpError("Too many incorrect attempts - please request a new OTP", 429);
   }
   if (!verifyOtpHash(email, OTP_PURPOSE.ADMIN_PASSWORD_RESET, otp, otpRecord.otp)) {
-    await incrementOtpAttempts(otpRecord.id);
+    // Atomic: only counts while still under the limit, so parallel guesses can't overshoot it
+    const counted = await incrementOtpAttempts(otpRecord.id, MAX_OTP_ATTEMPTS);
+    if (!counted) throw httpError("Too many incorrect attempts - please request a new OTP", 429);
     throw httpError("Invalid or expired OTP", 400);
   }
 
   const admin = await getAdminByEmail(email);
   if (!admin || admin.status !== ADMIN_STATUS.ACTIVE) throw httpError("Invalid or expired OTP", 400);
 
-  await markOtpVerified(otpRecord.id);
+  // Single-use: if a parallel request already consumed this OTP, stop here
+  if (!(await markOtpVerified(otpRecord.id))) throw httpError("Invalid or expired OTP", 400);
   const hashed = await bcrypt.hash(new_password, 10);
   await updateAdminPassword(admin.id, hashed);
+  disconnectUserSockets("admin", admin.id);
   return { message: "Password reset successfully" };
 };
 
@@ -164,7 +204,9 @@ export async function getDashboardStats() {
 
 ////////////////////////////////// CREATE ADMIN
 
-export const createAdmin = async ({ name, email, password, role }) => {
+export const createAdmin = async ({ name: rawName, email: rawEmail, password, role }) => {
+  const name = requireText(rawName, "name", 255);
+  const email = requireEmail(rawEmail);
   const existing = await getAdminByEmail(email);
   if (existing) {
     const err = new Error("An Admin with this email already exists");
@@ -178,7 +220,7 @@ export const createAdmin = async ({ name, email, password, role }) => {
     name,
     email,
     password: hashed,
-    role: role || ADMIN_ROLE.ADMIN,
+    role: role ? parseRole(role) : ADMIN_ROLE.ADMIN,
   });
   return admin;
 };
@@ -196,11 +238,16 @@ export const deactivateAdmin = async (id, requesting_admin_id) => {
     throw err;
   }
 
-  return updateAdminStatusInRepo(id, ADMIN_STATUS.INACTIVE);
+  const admin = await updateAdminStatusInRepo(id, ADMIN_STATUS.INACTIVE);
+  if (!admin) throw httpError("Admin not found", 404);
+  disconnectUserSockets("admin", id);
+  return admin;
 };
 
 export const reactivateAdmin = async (id) => {
-  return updateAdminStatusInRepo(id, ADMIN_STATUS.ACTIVE);
+  const admin = await updateAdminStatusInRepo(id, ADMIN_STATUS.ACTIVE);
+  if (!admin) throw httpError("Admin not found", 404);
+  return admin;
 };
 
 export const updateAdminRole = async (id, role, requesting_admin_id) => {
@@ -209,5 +256,7 @@ export const updateAdminRole = async (id, role, requesting_admin_id) => {
     err.statusCode = 400;
     throw err;
   }
-  return updateAdminRoleInRepo(id, role);
+  const admin = await updateAdminRoleInRepo(id, parseRole(role));
+  if (!admin) throw httpError("Admin not found", 404);
+  return admin;
 };

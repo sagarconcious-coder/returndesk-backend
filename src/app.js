@@ -17,6 +17,9 @@ import { errorHandler } from "./common/middleware/error.middleware.js";
 import pool from "./config/db.js";
 import { corsOriginCheck } from "./config/cors.js";
 import { env } from "./config/env.js";
+import logger from "./config/logger.js";
+import { apiLimiter, webhookLimiter } from "./common/middleware/rateLimit.middleware.js";
+import { shiprocketWebhookController } from "./modules/shipments/shipment.controller.js";
 
 const app = express();
 
@@ -35,6 +38,17 @@ app.use(helmet());
 app.use(express.json({ limit: "1mb" })); // bulk product imports can exceed the 100kb default
 app.use(express.urlencoded({ extended: true }));
 
+// Log every successful request once the response is sent (4xx/5xx are already logged by errorHandler)
+app.use((req, res, next) => {
+  const start = Date.now();
+  res.on("finish", () => {
+    if (res.statusCode < 400) {
+      logger.info(`${req.method} ${req.originalUrl} → ${res.statusCode} (${Date.now() - start}ms)`);
+    }
+  });
+  next();
+});
+
 // Routes
 
 ///////////////////////////// 0) Health check — for load balancers / container orchestrators.
@@ -47,6 +61,15 @@ app.get("/health", async (req, res) => {
     res.status(503).json({ success: false, status: "unavailable" });
   }
 });
+
+// Per-IP ceiling for the whole API (health check above stays unlimited for load balancers)
+app.use("/api", apiLimiter);
+
+///////////////////////////// 0b) Courier tracking webhook (Shiprocket). Shiprocket rejects webhook
+// URLs containing words like "shiprocket", so register THIS one in their panel:
+//   https://<api-domain>/api/webhooks/courier-tracking
+// (the old /api/admin/shipments/webhook/shiprocket path still works for manual testing)
+app.post("/api/webhooks/courier-tracking", webhookLimiter, shiprocketWebhookController);
 
 ///////////////////////////// 1) Routes for dealers
 app.use("/api/dealers", dealerRoutes);
@@ -75,6 +98,11 @@ app.use("/api/admin", adminRoutes);
 /////////////////////////////   4) Routes for notifications
 app.use("/api/notifications", notificationRoutes);
 app.use("/api/admin/notifications", adminNotificationRoutes);
+
+// Unknown API route → JSON 404 (instead of Express's HTML page the frontend can't parse)
+app.use((req, res) => {
+  res.status(404).json({ success: false, message: `Route not found: ${req.method} ${req.path}` });
+});
 
 // Global error handler — must be last
 app.use(errorHandler);

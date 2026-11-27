@@ -1,7 +1,7 @@
 import pool from "../../config/db.js";
 
 export const getAdminByEmail = async (email) => {
-  const result = await pool.query(`SELECT * FROM admins WHERE email = $1`, [email]);
+  const result = await pool.query(`SELECT * FROM admins WHERE LOWER(email) = LOWER($1)`, [email]);
   return result.rows[0];
 };
 
@@ -11,8 +11,9 @@ export const getDashboardCounts = async () => {
       (SELECT COUNT(*) FROM dealers WHERE status = 'PENDING')      AS pending_dealers,
       (SELECT COUNT(*) FROM rmas WHERE status = 'PENDING')         AS pending_rmas,
       (SELECT COUNT(*) FROM repairs WHERE status = 'IN_PROGRESS')  AS active_repairs,
+      -- shipments booked with / held by a courier, plus failed ones that need attention
       (SELECT COUNT(*) FROM rma_shipments
-        WHERE status NOT IN ('DELIVERED', 'FAILED_DELIVERY'))      AS open_shipments
+        WHERE status NOT IN ('DELIVERED', 'CANCELLED', 'NOT_SHIPPED')) AS open_shipments
   `);
   return result.rows[0];
 };
@@ -86,6 +87,15 @@ export const updateAdminRole = async (id, role) => {
       RETURNING id,name,email,role,status,created_at,updated_at
     `,
     [role, id],
+  );
+  return result.rows[0];
+};
+
+export const updateAdminName = async (id, name) => {
+  const result = await pool.query(
+    `UPDATE admins SET name = $1, updated_at = NOW() WHERE id = $2
+     RETURNING id, name, email, role, status, created_at, updated_at`,
+    [name, id],
   );
   return result.rows[0];
 };

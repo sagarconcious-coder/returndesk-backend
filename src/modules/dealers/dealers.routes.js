@@ -31,6 +31,7 @@ import {
   loginLimiter,
   otpRequestLimiter,
   otpVerifyLimiter,
+  registerLimiter,
 } from "../../common/middleware/rateLimit.middleware.js";
 
 const router = express.Router();
@@ -40,7 +41,7 @@ const router = express.Router();
 /////////////////////////////////////////////////////////////// 1) Public routes — no auth required
 router.post("/request-otp", otpRequestLimiter, requestOtpController);
 router.post("/verify-otp", otpVerifyLimiter, verifyOtpController);
-router.post("/register", registerDealerController);
+router.post("/register", registerLimiter, registerDealerController);
 router.post("/login", loginLimiter, loginDealerController);
 router.post("/forgot-password", otpRequestLimiter, forgotPasswordController);
 router.post("/reset-password", otpVerifyLimiter, resetPasswordController);

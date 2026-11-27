@@ -23,20 +23,48 @@ const parseTrustProxy = (value) => {
   return /^\d+$/.test(value) ? Number(value) : value;
 };
 
+// Secrets that sign tokens / OTP hashes must be long enough not to be guessable
+const requiredSecret = (name, minLength = 32) => {
+  const value = required(name);
+  if (value.length < minLength) {
+    const message = `${name} must be at least ${minLength} characters (use a long random string)`;
+    // Hard stop in production; just a warning while developing locally
+    if (process.env.NODE_ENV === "production") throw new Error(message);
+    console.warn(`[env] WARNING: ${message}`);
+  }
+  return value;
+};
+
+// Fails startup with a clear message instead of failing later at the first shipment
+const requiredMatching = (name, regex, hint) => {
+  const value = required(name).trim();
+  if (!regex.test(value)) throw new Error(`${name} is invalid: ${hint}`);
+  return value;
+};
+
+// Optional positive number with a fallback; a set-but-invalid value fails startup
+const positiveNumber = (name, fallback) => {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) throw new Error(`${name} must be a positive number`);
+  return n;
+};
+
 export const env = {
   PORT: process.env.PORT || 3000,
   NODE_ENV: process.env.NODE_ENV || "development",
   ALLOWED_ORIGINS,
   TRUST_PROXY: parseTrustProxy(process.env.TRUST_PROXY),
   DATABASE_URL: required("DATABASE_URL"),
-  JWT_SECRET: required("JWT_SECRET"),
+  JWT_SECRET: requiredSecret("JWT_SECRET"),
   S3_ENDPOINT: process.env.S3_ENDPOINT, // optional — omit for real AWS, set for R2/MinIO
   S3_REGION: process.env.S3_REGION || "auto",
   S3_BUCKET: required("S3_BUCKET"),
   S3_ACCESS_KEY_ID: required("S3_ACCESS_KEY_ID"),
   S3_SECRET_ACCESS_KEY: required("S3_SECRET_ACCESS_KEY"),
   S3_PUBLIC_URL: required("S3_PUBLIC_URL"), // base URL used to build the public file_url, e.g. bucket's public domain or CDN
-  OTP_SECRET: required("OTP_SECRET"),
+  OTP_SECRET: requiredSecret("OTP_SECRET"),
 
   // Email (OTP + password reset)
   GMAIL_USER: required("GMAIL_USER"),
@@ -45,7 +73,15 @@ export const env = {
   // Shiprocket
   SHIPROCKET_EMAIL: required("SHIPROCKET_EMAIL"),
   SHIPROCKET_PASSWORD: required("SHIPROCKET_PASSWORD"),
-  SHIPROCKET_WEBHOOK_SECRET: required("SHIPROCKET_WEBHOOK_SECRET"),
+  SHIPROCKET_WEBHOOK_SECRET: requiredSecret("SHIPROCKET_WEBHOOK_SECRET", 16),
+  // (optional) nickname of a pickup location already set up in the Shiprocket panel for the warehouse
+  SHIPROCKET_WAREHOUSE_LOCATION: process.env.SHIPROCKET_WAREHOUSE_LOCATION || null,
+
+  // Default packed-parcel size for products that don't have their own weight/dimensions set
+  SHIPMENT_DEFAULT_WEIGHT_KG: positiveNumber("SHIPMENT_DEFAULT_WEIGHT_KG", 0.5),
+  SHIPMENT_DEFAULT_LENGTH_CM: positiveNumber("SHIPMENT_DEFAULT_LENGTH_CM", 10),
+  SHIPMENT_DEFAULT_BREADTH_CM: positiveNumber("SHIPMENT_DEFAULT_BREADTH_CM", 10),
+  SHIPMENT_DEFAULT_HEIGHT_CM: positiveNumber("SHIPMENT_DEFAULT_HEIGHT_CM", 10),
 
   // Warehouse — the return/ship-from address used for every shipment
   WAREHOUSE_NAME: required("WAREHOUSE_NAME"),
@@ -54,5 +90,5 @@ export const env = {
   WAREHOUSE_ADDRESS_LINE1: required("WAREHOUSE_ADDRESS_LINE1"),
   WAREHOUSE_CITY: required("WAREHOUSE_CITY"),
   WAREHOUSE_STATE: required("WAREHOUSE_STATE"),
-  WAREHOUSE_PINCODE: required("WAREHOUSE_PINCODE"),
+  WAREHOUSE_PINCODE: requiredMatching("WAREHOUSE_PINCODE", /^[1-9]\d{5}$/, "must be a 6-digit pincode"),
 };

@@ -51,7 +51,13 @@ export const resolveShiprocketPickupLocation = async (dealer, rma, address) => {
     return dealer.shiprocket_pickup_location;
   }
 
-  const registered = await registerPickupLocation(address);
+  // A custom RMA address never changes, so give it a stable nickname — retries then reuse
+  // the same Shiprocket location. Profile addresses can change, so they get a fresh one
+  // (cached on the dealer, and cleared when their profile address changes).
+  const registered = await registerPickupLocation(
+    address,
+    rma.pickup_same_as_profile ? undefined : `rma-${rma.rma_number}`,
+  );
   const pickupLocation = registered.pickup_location;
 
   if (rma.pickup_same_as_profile) {

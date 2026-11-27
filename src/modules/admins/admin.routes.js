@@ -10,6 +10,8 @@ import {
   changeAdminPasswordController,
   forgotAdminPasswordController,
   resetAdminPasswordController,
+  getMyAdminProfileController,
+  updateMyAdminProfileController,
 } from "./admin.controller.js";
 import {
   authenticate,
@@ -29,6 +31,8 @@ router.post("/login", loginLimiter, loginAdminController);
 router.post("/forgot-password", otpRequestLimiter, forgotAdminPasswordController);
 router.post("/reset-password", otpVerifyLimiter, resetAdminPasswordController);
 router.post("/profile/change-password", authenticate, requireAdmin, changeAdminPasswordController);
+router.get("/profile", authenticate, requireAdmin, getMyAdminProfileController);
+router.put("/profile", authenticate, requireAdmin, updateMyAdminProfileController);
 router.get(
   "/dashboard/stats",
   authenticate,

@@ -1,11 +1,12 @@
+import { pagingSql } from "../../common/utils/paging.util.js";
 import pool from "../../config/db.js";
 
 export const createOtp = async (email, otp, expiresAt, purpose = "REGISTRATION") => {
   const result = await pool.query(
     `INSERT INTO otps (email, otp,purpose, expires_at, verified, attempts)
      VALUES ($1, $2, $3, $4, false, 0)
-     ON CONFLICT (email)
-     DO UPDATE SET otp = $2,purpose=$3, expires_at = $4, verified = false, attempts = 0,last_sent_at = NOW()
+     ON CONFLICT (email, purpose)
+     DO UPDATE SET otp = $2, expires_at = $4, verified = false, attempts = 0, last_sent_at = NOW()
      RETURNING *`,
     [email, otp, purpose, expiresAt],
   );
@@ -24,8 +25,15 @@ export const getPendingOtp = async (email, purpose = "REGISTRATION") => {
   return result.rows[0];
 };
 
-export const incrementOtpAttempts = async (id) => {
-  const result = await pool.query(`UPDATE otps SET attempts = attempts + 1 WHERE id = $1 RETURNING *`, [id]);
+// Counts one wrong attempt. With maxAttempts, only counts while still under the limit and
+// returns undefined once it's reached — atomic, so parallel wrong guesses can't overshoot it.
+export const incrementOtpAttempts = async (id, maxAttempts = null) => {
+  const result = await pool.query(
+    `UPDATE otps SET attempts = attempts + 1
+      WHERE id = $1 AND ($2::int IS NULL OR attempts < $2)
+      RETURNING *`,
+    [id, maxAttempts],
+  );
   return result.rows[0];
 };
 
@@ -33,8 +41,9 @@ export const getLatestOtp = async (email, purpose = "REGISTRATION") => {
   const result = await pool.query(`SELECT * FROM otps WHERE email=$1 AND purpose=$2`, [email, purpose]);
   return result.rows[0];
 };
+// Single-use: returns undefined if the OTP was already consumed (e.g. by a parallel request)
 export const markOtpVerified = async (id) => {
-  const result = await pool.query(`UPDATE otps SET verified = true WHERE id = $1 RETURNING *`, [id]);
+  const result = await pool.query(`UPDATE otps SET verified = true WHERE id = $1 AND verified = false RETURNING *`, [id]);
   return result.rows[0];
 };
 
@@ -67,15 +76,26 @@ export const getDealerByMobile = async (mobile) => {
 
 ////////////////////////////////////////////////////////////// Get dealer by Email
 
+// Public fields only (no password hash) — for existence checks
 export const getDealerByEmail = async (email) => {
-  //TODO:don't return dealer's password not  a good practice
-  const result = await pool.query(`SELECT * FROM dealers WHERE email = $1 `, [email]);
+  const result = await pool.query(
+    `SELECT id, full_name, mobile, email, business_name, address_line1, city, state, pincode, gst_number,
+            status, rejection_reason, token_version, created_at, updated_at
+       FROM dealers WHERE LOWER(email) = LOWER($1)`,
+    [email],
+  );
+  return result.rows[0];
+};
+
+// Includes the password hash — login only, never returned to a client
+export const getDealerByEmailWithPassword = async (email) => {
+  const result = await pool.query(`SELECT * FROM dealers WHERE LOWER(email) = LOWER($1)`, [email]);
   return result.rows[0];
 };
 
 ////////////////////////////////////////////////////////////// Get All dealers
 
-export const getAllDealers = async (status = null) => {
+export const getAllDealers = async (status = null, paging) => {
   let query = `SELECT id, full_name ,mobile, email, business_name, address_line1, city, state, pincode, gst_number, status, created_at, updated_at FROM dealers`;
   const params = [];
   if (status) {
@@ -84,6 +104,7 @@ export const getAllDealers = async (status = null) => {
   }
   query += ` ORDER BY created_at DESC 
 `;
+  query += pagingSql(params, paging);
 
   const result = await pool.query(query, params);
   return result.rows;
@@ -115,10 +136,13 @@ export const getDealerByIdWithPassword = async (id) => {
 };
 
 /////////////////////////////////////////////// UPDATE DEALER'S STATUS
+// Moving a dealer out of ACTIVE bumps token_version, so approving them again later
+// doesn't bring their old (possibly leaked) tokens back to life.
 export const updateDealerStatus = async (id, status, rejectionReason = null) => {
   const result = await pool.query(
     `UPDATE dealers
-     SET status = $1, rejection_reason = $2, updated_at = NOW()
+     SET status = $1, rejection_reason = $2, updated_at = NOW(),
+         token_version = token_version + CASE WHEN status = 'ACTIVE' AND $1 <> 'ACTIVE' THEN 1 ELSE 0 END
      WHERE id = $3 RETURNING id, full_name ,mobile, email, business_name, address_line1, city, state, pincode, gst_number, status, created_at, updated_at`,
     [status, rejectionReason, id],
   );

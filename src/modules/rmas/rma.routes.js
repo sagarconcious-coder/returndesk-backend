@@ -9,6 +9,7 @@ import {
   getRmasByDealerIdController,
   getRmaShipmentsController,
   getRmaRepairController,
+  cancelRmaController,
 } from "./rma.controller.js";
 
 const router = express.Router();
@@ -38,5 +39,6 @@ router.get(
 );
 router.get("/:id/repair", authenticate, requireDealer, getRmaRepairController);
 router.get("/:id", authenticate, requireDealer, getRmaByIdController);
+router.post("/:id/cancel", authenticate, requireDealer, cancelRmaController);
 
 export default router;

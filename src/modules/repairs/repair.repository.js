@@ -1,7 +1,7 @@
+import { pagingSql } from "../../common/utils/paging.util.js";
 import pool from "../../config/db.js";
 
 export const createRepair = async (rma_id, client = pool) => {
-  //TODO: Change the function in future
   // ON CONFLICT DO NOTHING guards the repairs.rma_id UNIQUE constraint —
   // concurrent callers (e.g. duplicate Shiprocket webhook deliveries) racing
   // to auto-create the repair row for the same RMA no longer throw an
@@ -30,7 +30,7 @@ export const getRepairsByRmaIds = async (rma_ids, client = pool) => {
 };
 
 /////////////////////// GET ALL REPAIRS (admin list), optionally filtered by status
-export const getAllRepairs = async (status = null) => {
+export const getAllRepairs = async (status = null, paging) => {
   const params = [];
   let query = `
     SELECT repairs.*, rmas.rma_number, rmas.product_name, rmas.product_serial
@@ -42,21 +42,8 @@ export const getAllRepairs = async (status = null) => {
     query += ` WHERE repairs.status = $1`;
   }
   query += ` ORDER BY repairs.created_at DESC`;
+  query += pagingSql(params, paging);
   const result = await pool.query(query, params);
-  return result.rows;
-};
-
-/////////////////////// GET ALL REPAIRS DONE FOR SPECIFIC DEALER
-export const getRepairsByDealerId = async (dealer_id) => {
-  const result = await pool.query(
-    ` SELECT repairs.*
-          FROM repairs
-          JOIN rmas ON rmas.id = repairs.rma_id
-          WHERE rmas.dealer_id = $1
-          ORDER BY repairs.created_at DESC
-        `,
-    [dealer_id],
-  );
   return result.rows;
 };
 
@@ -68,8 +55,6 @@ export const getRepairsByDealerId = async (dealer_id) => {
 // rmas.status (rma.repository.js updateRmaStatus) and shipment transitions.
 // Returns undefined if the row didn't match (either wrong rma_id or stale status).
 export const updateRepair = async (rma_id, fields, expectedStatus = null) => {
-  //TODO: Change the function in future
-
   const {
     technician_name,
     status,
@@ -107,5 +92,31 @@ export const updateRepair = async (rma_id, fields, expectedStatus = null) => {
   }
   query += ` RETURNING *`;
   const result = await pool.query(query, params);
+  return result.rows[0];
+};
+
+///////////////////////// UPDATE REPAIR DETAILS (diagnosis, parts, notes, technician)
+// Unlike updateRepair, a field that is present is written as given — so an admin can
+// clear a note by sending "" or null; absent (undefined) fields are left untouched.
+// Only applies while the repair is in one of allowedStatuses (finished repairs are frozen).
+// Returns undefined if no row matched (unknown RMA, or repair already finished).
+export const updateRepairDetails = async (rma_id, fields, allowedStatuses) => {
+  const columns = ["technician_name", "diagnosis", "parts_used", "repair_notes"];
+  const params = [];
+  const sets = [];
+  for (const column of columns) {
+    if (fields[column] === undefined) continue;
+    params.push(fields[column] === "" ? null : fields[column]);
+    sets.push(`${column} = $${params.length}`);
+  }
+  params.push(rma_id);
+  const rmaParam = params.length;
+  params.push(allowedStatuses);
+  const result = await pool.query(
+    `UPDATE repairs SET ${[...sets, "updated_at = NOW()"].join(", ")}
+      WHERE rma_id = $${rmaParam} AND status = ANY($${params.length}::text[])
+      RETURNING *`,
+    params,
+  );
   return result.rows[0];
 };

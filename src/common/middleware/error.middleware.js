@@ -6,9 +6,20 @@ export const errorHandler = (err, req, res, next) => {
     return res.status(400).json({ success: false, message: "Invalid JSON in request body" });
   }
 
-  // Postgres "invalid input syntax" (e.g. a malformed UUID in the URL) — bad client input
-  if (err.code === "22P02") {
-    return res.status(400).json({ success: false, message: "Invalid identifier or value in request" });
+  // Postgres errors caused by bad client input — answer 4xx instead of a 500.
+  // (Services validate first; this is the safety net for anything they miss.)
+  const PG_CLIENT_ERRORS = {
+    "22P02": [400, "Invalid identifier or value in request"], // e.g. malformed UUID in the URL
+    22001: [400, "A value in the request is too long"],
+    23502: [400, `Missing required field${err.column ? `: ${err.column}` : ""}`],
+    23514: [400, "A value in the request is not allowed"],
+    23503: [409, "The referenced record does not exist or is still in use"],
+    23505: [409, "This record already exists"],
+  };
+  const pgError = PG_CLIENT_ERRORS[err.code];
+  if (pgError && !err.statusCode) {
+    logger.warn(`${req.method} ${req.originalUrl} → ${pgError[0]}: Postgres ${err.code} ${err.message}`);
+    return res.status(pgError[0]).json({ success: false, message: pgError[1] });
   }
 
   const statusCode = err.statusCode || 500;

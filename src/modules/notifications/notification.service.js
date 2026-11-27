@@ -108,12 +108,25 @@ export const notifyRepairUnrepairable = (rma) =>
 
 // F) notifyShipmentUpdated(rma, shipment)
 // → called from shipment.service.js whenever a shipment's status changes
+const SHIPMENT_STATUS_TEXT = {
+  NOT_SHIPPED: "awaiting courier booking",
+  SCHEDULED: "scheduled for pickup",
+  PICKED_UP: "picked up",
+  IN_TRANSIT: "in transit",
+  OUT_FOR_DELIVERY: "out for delivery",
+  DELIVERED: "delivered",
+  FAILED_DELIVERY: "facing a delivery problem — our team will follow up",
+  CANCELLED: "cancelled",
+};
+
 export const notifyShipmentUpdated = (rma, shipment) =>
   notifyDealer({
     dealer_id: rma.dealer_id,
     type: NOTIFICATION_TYPE.SHIPMENT_UPDATED,
     title: "Shipment Update",
-    message: `Shipment for your RMA ${rma.rma_number} is now ${shipment.status}.`,
+    message: `The ${shipment.direction === "OUTBOUND" ? "return" : "pickup"} shipment for your RMA ${rma.rma_number} is ${
+      SHIPMENT_STATUS_TEXT[shipment.status] || shipment.status
+    }.`,
     reference_id: rma.id,
   });
 
@@ -127,10 +140,32 @@ export const notifyAdminNewRma = (rma) =>
     reference_id: rma.id,
   });
 
+// F3) notifyAdminShipmentProblem(rma, shipment)
+// → a courier reported a failed delivery / return-to-origin / lost parcel
+export const notifyAdminShipmentProblem = (rma, shipment) =>
+  notifyAdmins({
+    type: NOTIFICATION_TYPE.SHIPMENT_PROBLEM,
+    title: "Shipment Problem",
+    message: `The ${shipment.direction === "OUTBOUND" ? "return" : "pickup"} shipment for RMA ${rma.rma_number} failed${
+      shipment.courier_status ? ` (courier: ${shipment.courier_status})` : ""
+    }. Review it and cancel / re-book if needed.`,
+    reference_id: rma.id,
+  });
+
+// F4) notifyAdminRmaCancelled(rma)
+// → the dealer withdrew their RMA
+export const notifyAdminRmaCancelled = (rma) =>
+  notifyAdmins({
+    type: NOTIFICATION_TYPE.RMA_CANCELLED,
+    title: "RMA Cancelled",
+    message: `The dealer cancelled RMA ${rma.rma_number}.${rma.cancellation_reason ? ` Reason: ${rma.cancellation_reason}` : ""}`,
+    reference_id: rma.id,
+  });
+
 // G) getMyNotifications(dealer_id, unreadOnly)
 // → returns a dealer's notifications, optionally filtered to unread only
-export const getMyNotifications = async (dealer_id, unreadOnly) => {
-  return getNotificationsByDealerIdFromRepo(dealer_id, unreadOnly);
+export const getMyNotifications = async (dealer_id, unreadOnly, paging) => {
+  return getNotificationsByDealerIdFromRepo(dealer_id, unreadOnly, paging);
 };
 
 // H) markNotificationRead(id, dealer_id)
@@ -153,8 +188,8 @@ export const markAllNotificationsRead = async (dealer_id) => {
 
 // J) getAdminNotifications(unreadOnly)
 // → returns all admin-facing notifications, optionally filtered to unread only
-export const getAdminNotifications = async (unreadOnly) => {
-  return getAdminNotificationsFromRepo(unreadOnly);
+export const getAdminNotifications = async (unreadOnly, paging) => {
+  return getAdminNotificationsFromRepo(unreadOnly, paging);
 };
 
 // K) markAdminNotificationRead(id)

@@ -29,7 +29,12 @@ export const presignUploadController = async (req, res, next) => {
       error.statusCode = 400;
       throw error;
     }
-    const result = await createPresignedUpload(dealerId, file_name, content_type);
+    if (typeof file_name !== "string" || file_name.length > 255) {
+      const error = new Error("file_name must be at most 255 characters");
+      error.statusCode = 400;
+      throw error;
+    }
+    const result = await createPresignedUpload(dealerId, file_name, content_type, uploadSize);
     successResponse(res, result, "Presigned URL generated");
   } catch (error) {
     next(error);

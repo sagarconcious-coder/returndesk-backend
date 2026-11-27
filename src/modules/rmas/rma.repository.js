@@ -1,3 +1,4 @@
+import { pagingSql } from "../../common/utils/paging.util.js";
 import pool from "../../config/db.js";
 
 export const createRma = async (data, client = pool) => {
@@ -78,7 +79,7 @@ export const getRmaByIdOrNumber = async (identifier) => {
   return UUID_RE.test(identifier) ? getRmaById(identifier) : getRmaByNumber(identifier);
 };
 
-export const getRmasByDealerId = async (dealer_id, status = null) => {
+export const getRmasByDealerId = async (dealer_id, status = null, paging) => {
   let query = `SELECT * FROM rmas WHERE dealer_id = $1`;
   const params = [dealer_id];
   if (status) {
@@ -86,6 +87,7 @@ export const getRmasByDealerId = async (dealer_id, status = null) => {
     params.push(status);
   }
   query += ` ORDER BY created_at DESC`;
+  query += pagingSql(params, paging);
   const result = await pool.query(query, params);
   return result.rows;
 };
@@ -98,7 +100,7 @@ export const getRecentRmasByDealerId = async (dealer_id, limit) => {
   return result.rows;
 };
 
-export const getAllRmas = async (status = null, dealer_id = null) => {
+export const getAllRmas = async (status = null, dealer_id = null, paging) => {
   const params = [];
   const conditions = [];
 
@@ -117,6 +119,7 @@ export const getAllRmas = async (status = null, dealer_id = null) => {
     query += ` WHERE ${conditions.join(" AND ")}`;
   }
   query += ` ORDER BY created_at DESC`;
+  query += pagingSql(params, paging);
   const result = await pool.query(query, params);
   return result.rows;
 };
@@ -131,7 +134,36 @@ export const updateRmaStatus = async (id, status, rejection_reason = null) => {
   return result.rows[0];
 };
 
-// An RMA is "open" until it is REJECTED or its unit has been delivered back to the dealer
+// Dealer withdraws their own RMA. Allowed while PENDING, or APPROVED as long as no
+// (non-cancelled) shipment exists yet — once a courier is involved, an admin has to
+// handle it. One atomic UPDATE, so it can't race an approval or a pickup request
+// (requestPickupForRmas re-checks the status under a row lock).
+// Returns undefined if the RMA isn't this dealer's or is no longer cancellable.
+export const cancelRmaByDealer = async (id, dealer_id, reason = null) => {
+  const result = await pool.query(
+    `UPDATE rmas
+        SET status = 'CANCELLED', cancelled_at = NOW(), cancellation_reason = $3, updated_at = NOW()
+      WHERE id = $1 AND dealer_id = $2
+        AND (
+          status = 'PENDING'
+          OR (status = 'APPROVED' AND NOT EXISTS (
+                SELECT 1 FROM rma_shipments s WHERE s.rma_id = rmas.id AND s.status <> 'CANCELLED'))
+        )
+      RETURNING *`,
+    [id, dealer_id, reason],
+  );
+  return result.rows[0];
+};
+
+// Locks the given RMAs for the rest of the transaction and returns their current status
+export const lockRmasForUpdate = async (ids, client) => {
+  const result = await client.query(`SELECT id, rma_number, status FROM rmas WHERE id = ANY($1::uuid[]) FOR UPDATE`, [
+    ids,
+  ]);
+  return result.rows;
+};
+
+// An RMA is "open" until it is REJECTED / CANCELLED or its unit has been delivered back to the dealer
 // (outbound shipment DELIVERED — covers both repaired and unrepairable units).
 // Returns the oldest open RMA for this serial (any dealer), or undefined.
 export const findOpenRmaBySerial = async (product_serial, client = pool) => {
@@ -139,7 +171,7 @@ export const findOpenRmaBySerial = async (product_serial, client = pool) => {
     `SELECT r.id, r.rma_number, r.dealer_id, r.status
        FROM rmas r
       WHERE r.product_serial = $1
-        AND r.status <> 'REJECTED'
+        AND r.status NOT IN ('REJECTED', 'CANCELLED')
         AND NOT EXISTS (
               SELECT 1 FROM rma_shipments s
                WHERE s.rma_id = r.id

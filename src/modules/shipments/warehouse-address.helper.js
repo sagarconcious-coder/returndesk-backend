@@ -13,17 +13,20 @@ export const getWarehouseAddress = () => ({
   pincode: process.env.WAREHOUSE_PINCODE,
 });
 
-// In-memory cache of the warehouse's registered Shiprocket pickup_location
-// nickname — same lifetime as the auth token cache in shiprocket.service.js.
-// The warehouse address is a fixed constant (set via env vars), so
-// re-registering it on every server restart is harmless and self-healing.
-let cachedWarehousePickupLocation = null;
+// The warehouse's Shiprocket pickup_location nickname.
+// - SHIPROCKET_WAREHOUSE_LOCATION set → that location already exists in the Shiprocket
+//   panel; use it as-is, never register anything.
+// - unset → register the env address once under the fixed nickname "aeidth-warehouse"
+//   (re-registering the same nickname after a restart is treated as success, so no
+//   duplicate locations pile up). If the warehouse address ever changes, set
+//   SHIPROCKET_WAREHOUSE_LOCATION to the new location's nickname.
+let cachedWarehousePickupLocation = process.env.SHIPROCKET_WAREHOUSE_LOCATION || null;
 
 export const resolveWarehousePickupLocation = async () => {
   if (cachedWarehousePickupLocation) {
     return cachedWarehousePickupLocation;
   }
-  const registered = await registerPickupLocation(getWarehouseAddress());
+  const registered = await registerPickupLocation(getWarehouseAddress(), "aeidth-warehouse");
   cachedWarehousePickupLocation = registered.pickup_location;
   return cachedWarehousePickupLocation;
 };

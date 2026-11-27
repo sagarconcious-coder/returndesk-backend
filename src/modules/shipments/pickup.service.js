@@ -1,32 +1,64 @@
 import { SHIPMENT_STATUS, SHIPMENT_DIRECTION, RMA_STATUS } from "../../common/constants/status.constants.js";
-import { createPickupRequest } from "./pickup.repository.js";
+import { createPickupRequest, getRmasAwaitingPickup, syncPickupRequestStatus } from "./pickup.repository.js";
 import {
   createShipmentForPickup,
   getInboundShipmentByRmaId,
   getShipmentById,
   getShipmentByAwb,
-  updateShipment,
-  setShipmentShiprocketInfo,
-  setShipmentPickupError,
+  setShipmentCourierStatus,
 } from "./shipment.repository.js";
-import { getRmaByIdOrNumber } from "../rmas/rma.repository.js";
+import { getRmaByIdOrNumber, lockRmasForUpdate } from "../rmas/rma.repository.js";
 import { getDealerById } from "../dealers/dealer.repository.js";
 import {
   resolvePickupAddress,
   resolveShiprocketPickupLocation,
   assertShippableAddress,
-  shippingErrorMessage,
 } from "./shipment-address.helper.js";
 import { getWarehouseAddress } from "./warehouse-address.helper.js";
+import { resolveParcel } from "./parcel.helper.js";
 import {
-  createOrder as createShiprocketOrder,
-  assignAwb,
   cancelOrder as cancelShiprocketOrder,
   describeShiprocketError,
 } from "../../common/services/shiprocket.service.js";
-import { updateShipmentStatus } from "./shipment.service.js";
+import { applyShipmentUpdate, CANCELLABLE_STATUSES } from "./shipment-status.js";
+import { bookCourier } from "./courier-booking.helper.js";
 import logger from "../../config/logger.js";
 import pool from "../../config/db.js";
+
+// A0) getPickupQueueByDealer()
+// → approved RMAs with no active pickup, grouped one entry per dealer, so the
+//   admin can select several RMAs of the same dealer and request one pickup.
+export const getPickupQueueByDealer = async () => {
+  const groups = new Map();
+  for (const row of await getRmasAwaitingPickup()) {
+    if (!groups.has(row.dealer_id)) {
+      groups.set(row.dealer_id, {
+        dealer: {
+          id: row.dealer_id,
+          name: row.full_name,
+          business_name: row.business_name,
+          mobile: row.mobile,
+          address_line1: row.dealer_address_line1,
+          city: row.dealer_city,
+          pincode: row.dealer_pincode,
+        },
+        rmas: [],
+      });
+    }
+    groups.get(row.dealer_id).rmas.push({
+      id: row.id,
+      rma_number: row.rma_number,
+      product: row.product_name,
+      serial_number: row.product_serial,
+      pickup_same_as_profile: row.pickup_same_as_profile,
+      pickup_address: row.pickup_same_as_profile
+        ? null
+        : [row.pickup_address_line1, row.pickup_city, row.pickup_pincode].filter(Boolean).join(", "),
+      created_at: row.created_at,
+    });
+  }
+  return [...groups.values()];
+};
 
 // A) requestPickupForRmas(rma_ids)
 // → admin selects one or more APPROVED RMAs (same dealer) and requests a
@@ -81,6 +113,14 @@ export const requestPickupForRmas = async (rma_ids) => {
   let shipments;
   try {
     await client.query("BEGIN");
+    // Re-check under a row lock: the dealer may have cancelled since the check above
+    const locked = await lockRmasForUpdate(rmas.map((r) => r.id), client);
+    const noLongerApproved = locked.find((r) => r.status !== RMA_STATUS.APPROVED);
+    if (noLongerApproved) {
+      const error = new Error(`RMA ${noLongerApproved.rma_number} is no longer approved (status: ${noLongerApproved.status})`);
+      error.statusCode = 409;
+      throw error;
+    }
     pickupRequest = await createPickupRequest(dealer_id, client);
 
     // shipments, paired with the RMA each one belongs to (each RMA may have its own pickup address)
@@ -110,6 +150,7 @@ export const requestPickupForRmas = async (rma_ids) => {
   // rows are already durably created, so a Shiprocket failure here must not
   // roll back or fail the admin's pickup request.
   await createInboundOrdersForBatch(pickupRequest, shipments);
+  await syncPickupRequestStatus(pickupRequest.id).catch(() => {});
 
   // Re-fetch — createInboundOrdersForBatch updates awb_code/pickup_error in
   // the DB via shipment.id, not on these in-memory objects, so the admin's
@@ -123,12 +164,11 @@ export const requestPickupForRmas = async (rma_ids) => {
 };
 
 // B) retryPickupForShipment(shipment_id)
-// → admin retries Shiprocket registration for an inbound shipment that was
-//   already created (via requestPickupForRmas) but never got scheduled —
-//   e.g. Shiprocket was down, credentials were wrong, or the pincode was
-//   invalid the first time. Does not create any new DB rows; re-runs the
-//   same Shiprocket calls against the existing shipment. Throws on failure
-//   (unlike the best-effort batch path) so the admin sees the real reason.
+// → admin retries courier booking for an inbound shipment that was created
+//   (via requestPickupForRmas) but never got scheduled — e.g. Shiprocket was down,
+//   credentials were wrong, the pincode was invalid, or no courier was available.
+//   Resumes from the step that failed (order → AWB → pickup); creates no new rows.
+//   Throws on an unexpected failure so the admin sees the real reason.
 export const retryPickupForShipment = async (shipment_id) => {
   const shipment = await getShipmentById(shipment_id);
   if (!shipment) {
@@ -141,8 +181,8 @@ export const retryPickupForShipment = async (shipment_id) => {
     error.statusCode = 400;
     throw error;
   }
-  if (shipment.awb_code) {
-    const error = new Error("This shipment already has an AWB assigned");
+  if (shipment.status !== SHIPMENT_STATUS.NOT_SHIPPED) {
+    const error = new Error(`This pickup is already ${shipment.status.toLowerCase().replace(/_/g, " ")}`);
     error.statusCode = 409;
     throw error;
   }
@@ -154,38 +194,18 @@ export const retryPickupForShipment = async (shipment_id) => {
     throw error;
   }
 
-  // If the Shiprocket order already exists (previous attempt got that far but
-  // failed on courier assignment), just retry the AWB step instead of
-  // re-registering the pickup location and re-creating the order.
-  if (shipment.shiprocket_shipment_id) {
-    await retryAwbAssignment(shipment);
-  } else {
-    try {
-      await createInboundOrder(rma, shipment);
-    } catch (error) {
-      const message = shippingErrorMessage(error, describeShiprocketError);
-      await setShipmentPickupError(shipment.id, message).catch(() => {});
-      const surfaced = new Error(message);
-      surfaced.statusCode = error.statusCode || 502; // courier-side failure → 502, not a generic 500
-      throw surfaced;
-    }
-  }
-
-  return getShipmentById(shipment_id);
+  const result = await bookInbound(rma, shipment);
+  if (shipment.pickup_request_id) await syncPickupRequestStatus(shipment.pickup_request_id).catch(() => {});
+  return result;
 };
 
-// Statuses at which a pickup can still be called off. Once the courier has
-// actually scanned the package (PICKED_UP or later) it's physically in
-// transit — cancelling our record wouldn't stop the courier, so that's not
-// allowed here.
-const CANCELLABLE_STATUSES = [SHIPMENT_STATUS.NOT_SHIPPED, SHIPMENT_STATUS.SCHEDULED];
-
-// C) cancelPickupForShipment(shipment_id)
-// → admin calls off a pickup that was requested by mistake or is no longer
-//   needed. Cancels the Shiprocket order (if one was ever created) and marks
-//   the shipment CANCELLED; the RMA itself is untouched, and a cancelled
-//   shipment no longer blocks requesting a fresh pickup for the same RMA
-//   (see the partial unique index on rma_shipments).
+// C) cancelPickupForShipment(shipment_id)  (route: POST /:id/cancel-pickup)
+// → admin calls off a shipment in either direction that was created by mistake,
+//   is no longer needed, or failed delivery / came back to sender. Cancels the
+//   Shiprocket order (if one exists and the parcel isn't already with the courier)
+//   and marks the shipment CANCELLED. The RMA itself is untouched, and a cancelled
+//   shipment no longer blocks creating a fresh one for the same RMA
+//   (see the partial unique indexes on rma_shipments).
 export const cancelPickupForShipment = async (shipment_id) => {
   const shipment = await getShipmentById(shipment_id);
   if (!shipment) {
@@ -193,20 +213,14 @@ export const cancelPickupForShipment = async (shipment_id) => {
     error.statusCode = 404;
     throw error;
   }
-  if (shipment.direction !== SHIPMENT_DIRECTION.INBOUND) {
-    const error = new Error("Only inbound (pickup) shipments can be cancelled");
-    error.statusCode = 400;
-    throw error;
-  }
   if (!CANCELLABLE_STATUSES.includes(shipment.status)) {
-    const error = new Error(
-      `Cannot cancel — shipment status is already ${shipment.status}`,
-    );
+    const error = new Error(`Cannot cancel — shipment status is already ${shipment.status}`);
     error.statusCode = 409;
     throw error;
   }
 
-  if (shipment.shiprocket_order_id) {
+  // After a failed delivery the courier order is already closed / returning — nothing to cancel there
+  if (shipment.shiprocket_order_id && shipment.status !== SHIPMENT_STATUS.FAILED_DELIVERY) {
     try {
       await cancelShiprocketOrder(shipment.shiprocket_order_id);
     } catch (error) {
@@ -217,135 +231,116 @@ export const cancelPickupForShipment = async (shipment_id) => {
     }
   }
 
-  await updateShipment(shipment_id, { status: SHIPMENT_STATUS.CANCELLED });
-  await setShipmentPickupError(shipment_id, null);
-
-  return getShipmentById(shipment_id);
+  // Locked + transition-checked: if the courier picked it up a moment ago, this is a 409
+  const cancelled = await applyShipmentUpdate(
+    shipment_id,
+    { status: SHIPMENT_STATUS.CANCELLED },
+    { clearPickupError: true },
+  );
+  if (shipment.pickup_request_id) await syncPickupRequestStatus(shipment.pickup_request_id).catch(() => {});
+  return cancelled;
 };
 
-// Helper: registers this RMA's own pickup address as a Shiprocket pickup
-// location, creates its inbound Shiprocket order — courier picks up from the
-// dealer and delivers to the Aeidth warehouse — and marks the shipment
-// SCHEDULED only once it has a real AWB — a courier order with no AWB isn't
-// actually scheduled, so it's left retryable (status stays NOT_SHIPPED,
-// which is what needs_pickup_retry keys off of). Throws on failure — callers
-// decide whether to swallow (best-effort batch) or surface (explicit retry).
-const createInboundOrder = async (rma, shipment) => {
-  const dealer = await getDealerById(rma.dealer_id);
-  const address = assertShippableAddress(resolvePickupAddress(dealer, rma), {
-    source: rma.pickup_same_as_profile ? "profile" : "rma",
+// Helper: books the inbound courier — picks up from this RMA's pickup address
+// (dealer's profile, or the RMA's own address) and delivers to the Aeidth warehouse.
+// See bookCourier for the order → AWB → pickup steps and how failures are stored.
+const bookInbound = (rma, shipment) =>
+  bookCourier(shipment, async () => {
+    const dealer = await getDealerById(rma.dealer_id);
+    const address = assertShippableAddress(resolvePickupAddress(dealer, rma), {
+      source: rma.pickup_same_as_profile ? "profile" : "rma",
+    });
+    const pickup_location = await resolveShiprocketPickupLocation(dealer, rma, address);
+    return { pickup_location, customer: getWarehouseAddress(), parcel: await resolveParcel(rma) };
   });
-  const pickupLocation = await resolveShiprocketPickupLocation(dealer, rma, address);
-
-  const order = await createShiprocketOrder({
-    pickup_location: pickupLocation,
-    order_id: shipment.id,
-    customer: getWarehouseAddress(),
-  });
-  await setShipmentShiprocketInfo(shipment.id, {
-    shiprocket_shipment_id: order.shipment_id,
-    shiprocket_order_id: order.order_id,
-    awb_code: order.awb_code,
-  });
-
-  if (order.awb_code) {
-    await markShipmentScheduled(shipment.id);
-  } else {
-    logger.warn(
-      `Shiprocket order created for RMA ${rma.rma_number} but no AWB was assigned — leaving shipment retryable`,
-    );
-    await setShipmentPickupError(shipment.id, order.error || "Shiprocket did not assign a courier/AWB");
-  }
-};
-
-// Helper: retries just the AWB-assignment step against an already-created
-// Shiprocket order (used when the order exists but no courier was assigned).
-const retryAwbAssignment = async (shipment) => {
-  const { awb_code, error: awbError } = await assignAwb(shipment.shiprocket_shipment_id);
-  if (awb_code) {
-    await setShipmentShiprocketInfo(shipment.id, { awb_code });
-    await markShipmentScheduled(shipment.id);
-  } else {
-    await setShipmentPickupError(shipment.id, awbError || "Shiprocket did not assign a courier/AWB");
-  }
-};
-
-const markShipmentScheduled = async (shipment_id) => {
-  await updateShipment(shipment_id, { status: SHIPMENT_STATUS.SCHEDULED });
-  await setShipmentPickupError(shipment_id, null);
-};
 
 // For each { shipment, rma } pair — independently. Each RMA's outcome is
 // independent: one succeeding or failing has no effect on the others.
 // Best-effort — logs and swallows errors per-shipment so one Shiprocket
-// failure doesn't block the rest of the batch or the admin's pickup request.
+// failure doesn't block the rest of the batch or the admin's pickup request
+// (bookCourier has already stored the reason as pickup_error).
 const createInboundOrdersForBatch = async (pickupRequest, shipments) => {
   for (const { shipment, rma } of shipments) {
     try {
-      await createInboundOrder(rma, shipment);
+      await bookInbound(rma, shipment);
     } catch (error) {
       logger.error(
-        `Shiprocket inbound order creation failed for RMA ${rma.rma_number} (pickup request ${pickupRequest.id}): ${error.message}`,
+        `Courier booking failed for RMA ${rma.rma_number} (pickup request ${pickupRequest.id}): ${error.message}`,
       );
-      const message = shippingErrorMessage(error, describeShiprocketError);
-      await setShipmentPickupError(shipment.id, message).catch(() => {});
     }
   }
 };
 
-// Maps Shiprocket's "current_status" webhook field to our own SHIPMENT_STATUS
-// enum. Statuses Shiprocket sends that we don't track (e.g. "Cancelled",
-// "RTO") resolve to null, and the webhook handler ignores those events.
+// Maps Shiprocket's "current_status" webhook text to our SHIPMENT_STATUS.
+// Return-to-origin, lost and damaged parcels all become FAILED_DELIVERY so the
+// admin sees them and can cancel + re-request; the courier's exact wording is kept
+// in courier_status. Statuses not listed (e.g. "PICKUP EXCEPTION") only update
+// courier_status and leave our status alone.
 const SHIPROCKET_STATUS_MAP = {
   "PICKUP SCHEDULED": SHIPMENT_STATUS.SCHEDULED,
+  "PICKUP GENERATED": SHIPMENT_STATUS.SCHEDULED,
+  "PICKUP QUEUED": SHIPMENT_STATUS.SCHEDULED,
+  "OUT FOR PICKUP": SHIPMENT_STATUS.SCHEDULED,
   "PICKED UP": SHIPMENT_STATUS.PICKED_UP,
+  SHIPPED: SHIPMENT_STATUS.IN_TRANSIT,
   "IN TRANSIT": SHIPMENT_STATUS.IN_TRANSIT,
+  "REACHED AT DESTINATION HUB": SHIPMENT_STATUS.IN_TRANSIT,
+  MISROUTED: SHIPMENT_STATUS.IN_TRANSIT,
   "OUT FOR DELIVERY": SHIPMENT_STATUS.OUT_FOR_DELIVERY,
   DELIVERED: SHIPMENT_STATUS.DELIVERED,
-  "UNDELIVERED": SHIPMENT_STATUS.FAILED_DELIVERY,
+  UNDELIVERED: SHIPMENT_STATUS.FAILED_DELIVERY,
   "DELIVERY FAILED": SHIPMENT_STATUS.FAILED_DELIVERY,
+  "RTO INITIATED": SHIPMENT_STATUS.FAILED_DELIVERY,
+  "RTO IN TRANSIT": SHIPMENT_STATUS.FAILED_DELIVERY,
+  "RTO DELIVERED": SHIPMENT_STATUS.FAILED_DELIVERY,
+  LOST: SHIPMENT_STATUS.FAILED_DELIVERY,
+  DAMAGED: SHIPMENT_STATUS.FAILED_DELIVERY,
+  DESTROYED: SHIPMENT_STATUS.FAILED_DELIVERY,
+  CANCELED: SHIPMENT_STATUS.CANCELLED,
+  CANCELLED: SHIPMENT_STATUS.CANCELLED,
 };
 
-// C) handleShiprocketTrackingWebhook(payload)
+// D) handleShiprocketTrackingWebhook(payload)
 // → called by the webhook route whenever Shiprocket pushes a courier status
 //   update. Looks the shipment up by AWB (Shiprocket doesn't know our
-//   internal shipment id) and, if the status maps to one we track, applies
-//   it via the same updateShipmentStatus used for manual admin edits — so
-//   shipped_at/delivered_at stamping and the dealer notification happen
-//   exactly the same way regardless of who/what triggered the change.
+//   internal shipment id), records the courier's raw status text, and if it
+//   maps to one of ours applies it through applyShipmentUpdate — the same
+//   locked, transition-checked path admin edits use.
 export const handleShiprocketTrackingWebhook = async (payload) => {
   const awb_code = payload?.awb || payload?.awb_code;
-  const shiprocketStatus = (payload?.current_status || "").trim().toUpperCase();
+  const rawStatus = String(payload?.current_status || payload?.shipment_status || "").trim();
+  const shiprocketStatus = rawStatus.toUpperCase().replace(/\s+/g, " ");
 
   if (!awb_code) {
     logger.warn(`Shiprocket webhook received with no AWB: ${JSON.stringify(payload)}`);
     return { handled: false, reason: "missing_awb" };
   }
 
-  const mappedStatus = SHIPROCKET_STATUS_MAP[shiprocketStatus];
-  if (!mappedStatus) {
-    logger.info(`Shiprocket webhook for AWB ${awb_code}: unmapped status "${payload?.current_status}" — ignored`);
-    return { handled: false, reason: "unmapped_status" };
-  }
-
-  const shipment = await getShipmentByAwb(awb_code);
+  const shipment = await getShipmentByAwb(String(awb_code));
   if (!shipment) {
     logger.warn(`Shiprocket webhook for unknown AWB ${awb_code} — no matching shipment`);
     return { handled: false, reason: "shipment_not_found" };
   }
 
+  if (rawStatus) await setShipmentCourierStatus(shipment.id, rawStatus);
+
+  const mappedStatus = SHIPROCKET_STATUS_MAP[shiprocketStatus];
+  if (!mappedStatus) {
+    logger.info(`Shiprocket webhook for AWB ${awb_code}: unmapped status "${rawStatus}" — recorded only`);
+    return { handled: false, reason: "unmapped_status" };
+  }
+
   try {
-    await updateShipmentStatus(shipment.id, { status: mappedStatus });
+    await applyShipmentUpdate(shipment.id, { status: mappedStatus });
   } catch (error) {
     if (error.statusCode === 409) {
-      // Out-of-order or duplicate courier update (e.g. a stale webhook
-      // replay) — not an error on Shiprocket's end, just ignore it.
-      logger.info(
-        `Shiprocket webhook for shipment ${shipment.id}: ignored invalid transition to ${mappedStatus} (current status ${shipment.status})`,
-      );
+      // Out-of-order or stale courier update (e.g. "IN TRANSIT" arriving after
+      // "DELIVERED") — not an error on Shiprocket's end, just ignore it.
+      logger.info(`Shiprocket webhook for shipment ${shipment.id}: ignored invalid transition to ${mappedStatus}`);
       return { handled: false, reason: "invalid_transition" };
     }
     throw error;
   }
+  if (shipment.pickup_request_id) await syncPickupRequestStatus(shipment.pickup_request_id).catch(() => {});
   return { handled: true, shipment_id: shipment.id, status: mappedStatus };
 };
