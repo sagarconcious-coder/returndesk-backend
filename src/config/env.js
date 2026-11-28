@@ -51,6 +51,34 @@ const positiveNumber = (name, fallback) => {
   return n;
 };
 
+// Packed parcel size per product variant, matched by serial-number prefix:
+//   PARCEL_PROFILES=CC5825:4.7:30x22x13,CC7325:5.0:30x22x13   (prefix:weight_kg:LxBxH cm)
+// Longest prefix wins. Optional; a set-but-invalid value fails startup.
+const parseParcelProfiles = (name) => {
+  const raw = (process.env[name] || "").trim();
+  if (!raw) return [];
+  const positive = (v) => Number.isFinite(Number(v)) && Number(v) > 0;
+  return raw
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => {
+      const [prefix, weight, dims = ""] = entry.split(":").map((s) => s.trim());
+      const [length, breadth, height] = dims.toLowerCase().split("x");
+      if (!prefix || ![weight, length, breadth, height].every(positive)) {
+        throw new Error(`${name} entry "${entry}" is invalid — expected PREFIX:weight_kg:LxBxH, e.g. CC5825:4.7:30x22x13`);
+      }
+      return {
+        prefix: prefix.toUpperCase(),
+        weight_kg: Number(weight),
+        length_cm: Number(length),
+        breadth_cm: Number(breadth),
+        height_cm: Number(height),
+      };
+    })
+    .sort((a, b) => b.prefix.length - a.prefix.length);
+};
+
 export const env = {
   PORT: process.env.PORT || 3000,
   NODE_ENV: process.env.NODE_ENV || "development",
@@ -87,6 +115,7 @@ export const env = {
   SHIPMENT_DEFAULT_LENGTH_CM: positiveNumber("SHIPMENT_DEFAULT_LENGTH_CM", 10),
   SHIPMENT_DEFAULT_BREADTH_CM: positiveNumber("SHIPMENT_DEFAULT_BREADTH_CM", 10),
   SHIPMENT_DEFAULT_HEIGHT_CM: positiveNumber("SHIPMENT_DEFAULT_HEIGHT_CM", 10),
+  PARCEL_PROFILES: parseParcelProfiles("PARCEL_PROFILES"),
 
   // Warehouse — the return/ship-from address used for every shipment
   WAREHOUSE_NAME: required("WAREHOUSE_NAME"),
