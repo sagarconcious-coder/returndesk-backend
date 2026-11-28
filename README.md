@@ -3,7 +3,7 @@
 Backend for the AEIDTH RMA & repair portal: dealer onboarding, warranty verification against the
 products registry, RMAs, repairs, Shiprocket pickups/returns and live notifications (Socket.io).
 
-- Node.js 22, Express 5, PostgreSQL, S3-compatible storage (AWS S3 / Cloudflare R2), Gmail SMTP, Shiprocket
+- Node.js 22, Express 5, PostgreSQL, SFTP file storage (EC2 + nginx), Gmail SMTP, Shiprocket
 - Frontend: separate Next.js app (`returndesk-frontend`), deployed on Vercel
 
 ## Local development
@@ -78,15 +78,17 @@ sudo apt-get install -y certbot python3-certbot-nginx && sudo certbot --nginx -d
 Set `TRUST_PROXY=1` in `.env` (Nginx is one proxy hop) and `pm2 reload returndesk-api`.
 Firewall: only 22/80/443 open — the API port (5000) should not be reachable from outside.
 
-### 5. Storage bucket (S3 / R2)
+### 5. File storage (SFTP on EC2)
 
-- **CORS** — browsers upload directly with presigned PUT URLs: apply `deploy/s3/cors.json`
-  (replace the origin with your Vercel/app domain).
-  `aws s3api put-bucket-cors --bucket <bucket> --cors-configuration file://deploy/s3/cors.json`
-- **Lifecycle** — uploads land in `tmp/` and are moved out when an RMA is created; abandoned ones must expire:
-  `aws s3api put-bucket-lifecycle-configuration --bucket <bucket> --lifecycle-configuration file://deploy/s3/lifecycle.json`
-  (R2: set the same rules in the dashboard → bucket → Settings.)
-- `S3_PUBLIC_URL` must serve objects publicly (public bucket / R2 public domain / CDN) — attachment links use it.
+RMA attachments are uploaded to the API (`POST /api/uploads`, multipart field `file`), which pushes
+them over SFTP to `SFTP_BASE_DIR` on the file server. nginx serves that folder at `FILES_PUBLIC_URL`.
+
+- Uploads land in `tmp/` and are moved to `rma-attachments/` when an RMA is created. Abandoned ones
+  must be removed by a cron job on the file server, e.g.
+  `0 3 * * * find /var/www/rma-files/tmp -type f -mmin +1440 -delete`
+- nginx must **not** serve `tmp/`, and should send `X-Content-Type-Options: nosniff`.
+- Size caps: photos 2 MB, PDFs / voice notes 5 MB, videos 10 MB.
+- Back up the folder (EBS snapshots) — it is the only copy of the attachments.
 
 ### 6. Shiprocket webhook
 

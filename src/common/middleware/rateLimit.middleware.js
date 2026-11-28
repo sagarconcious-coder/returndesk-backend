@@ -40,7 +40,7 @@ export const serialVerifyLimiter = rateLimit({
   handler: jsonHandler,
 });
 
-// Upload presigning: 60 per 15 minutes per IP (an RMA has at most 6 attachments).
+// Upload presigning: 60 per 15 minutes per IP (an RMA has at most 5 attachments).
 export const uploadLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 60,

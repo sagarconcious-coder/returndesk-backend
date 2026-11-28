@@ -31,7 +31,7 @@ export const errorHandler = (err, req, res, next) => {
     logger.warn(`${req.method} ${req.originalUrl} → ${statusCode}: ${err.message}`);
   }
 
-  // Never leak internal details (Postgres errors, S3/Shiprocket messages, stack traces)
+  // Never leak internal details (Postgres errors, SFTP/Shiprocket messages, stack traces)
   // to the client for unexpected failures. Errors we throw deliberately with a
   // statusCode carry a user-facing message and are passed through.
   const message = err.statusCode ? err.message : "Internal Server Error";

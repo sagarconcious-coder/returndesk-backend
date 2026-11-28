@@ -58,12 +58,17 @@ export const env = {
   TRUST_PROXY: parseTrustProxy(process.env.TRUST_PROXY),
   DATABASE_URL: required("DATABASE_URL"),
   JWT_SECRET: requiredSecret("JWT_SECRET"),
-  S3_ENDPOINT: process.env.S3_ENDPOINT, // optional — omit for real AWS, set for R2/MinIO
-  S3_REGION: process.env.S3_REGION || "auto",
-  S3_BUCKET: required("S3_BUCKET"),
-  S3_ACCESS_KEY_ID: required("S3_ACCESS_KEY_ID"),
-  S3_SECRET_ACCESS_KEY: required("S3_SECRET_ACCESS_KEY"),
-  S3_PUBLIC_URL: required("S3_PUBLIC_URL"), // base URL used to build the public file_url, e.g. bucket's public domain or CDN
+  // RMA attachment storage — files are pushed over SFTP to the file server (EC2)
+  SFTP_HOST: required("SFTP_HOST"),
+  SFTP_PORT: positiveNumber("SFTP_PORT", 22),
+  SFTP_USER: required("SFTP_USER"),
+  // Log in with a password OR a private key — one of the two must be set
+  SFTP_PASSWORD: process.env.SFTP_PASSWORD || null,
+  SFTP_PRIVATE_KEY_PATH:
+    process.env.SFTP_PRIVATE_KEY_PATH ||
+    (process.env.SFTP_PASSWORD ? null : required("SFTP_PASSWORD or SFTP_PRIVATE_KEY_PATH")),
+  SFTP_BASE_DIR: required("SFTP_BASE_DIR").replace(/\/+$/, ""), // e.g. /var/www/rma-files
+  FILES_PUBLIC_URL: required("FILES_PUBLIC_URL").replace(/\/+$/, ""), // public base URL serving SFTP_BASE_DIR, e.g. https://files.example.com
   OTP_SECRET: requiredSecret("OTP_SECRET"),
 
   // Email (OTP + password reset)

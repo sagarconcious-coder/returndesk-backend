@@ -244,8 +244,8 @@ export const serializeRmaSummary = (rma, repair, shipments) => {
   };
 };
 
-// Most files one RMA can carry (at creation + added later): 5 files + 1 optional audio note
-export const MAX_ATTACHMENTS = 6;
+// Most files one RMA can carry (at creation + added later): 4 files + 1 optional audio note
+export const MAX_ATTACHMENTS = 5;
 
 // Serializes a full RMA detail response, embedding repair/shipments/attachments
 export const serializeRmaDetail = (
