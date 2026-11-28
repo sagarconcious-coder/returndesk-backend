@@ -114,7 +114,9 @@ export const getAllDealers = async (status = null, paging) => {
 
 export const getDealerById = async (id) => {
   const result = await pool.query(
-    `SELECT id, full_name ,mobile, email, business_name, address_line1, city, state, pincode, gst_number, status, created_at, updated_at FROM dealers WHERE id = $1 `,
+    `SELECT id, full_name ,mobile, email, business_name, address_line1, city, state, pincode, gst_number, status,
+            shiprocket_pickup_location, created_at, updated_at
+     FROM dealers WHERE id = $1 `,
     [id],
   );
   return result.rows[0];

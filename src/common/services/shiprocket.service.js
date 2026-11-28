@@ -104,6 +104,11 @@ export const describeShiprocketError = (error, fallback = "Shiprocket request fa
   return error?.message || fallback;
 };
 
+// createOrder tags this error code when Shiprocket doesn't know the pickup_location —
+// e.g. a location added a moment ago, or one cached from a different Shiprocket account.
+export const WRONG_PICKUP_LOCATION = "WRONG_PICKUP_LOCATION";
+const isWrongPickupLocation = (message) => /wrong pickup location/i.test(message || "");
+
 // Registers a pickup address as a Shiprocket pickup location.
 // address: { name, email, phone, address_line1, city, state, pincode }
 // nickname: a stable name for this address (the warehouse, a dealer, or one RMA's custom
@@ -189,15 +194,20 @@ export const createOrder = async ({ pickup_location, order_id, customer, parcel 
     logger.error(
       `Shiprocket orders/create/adhoc failed: ${JSON.stringify(error.response?.data || error.message)}`,
     );
+    if (isWrongPickupLocation(describeShiprocketError(error, ""))) error.code = WRONG_PICKUP_LOCATION;
     throw error;
   }
 
   const shipment_id = orderRes.data?.shipment_id;
   const shiprocket_order_id = orderRes.data?.order_id;
   if (!shipment_id) {
-    throw new Error(
-      `Shiprocket order creation did not return a shipment_id: ${JSON.stringify(orderRes.data)}`,
-    );
+    // Full response in the log; only Shiprocket's own message goes to the admin screen
+    // (it can carry the account's whole pickup-location list in `data`).
+    logger.error(`Shiprocket order creation returned no shipment_id: ${JSON.stringify(orderRes.data)}`);
+    const reason = typeof orderRes.data?.message === "string" ? orderRes.data.message.trim() : "";
+    const error = new Error(`Shiprocket could not create the order${reason ? `: ${reason}` : ""}`);
+    if (isWrongPickupLocation(reason)) error.code = WRONG_PICKUP_LOCATION;
+    throw error;
   }
 
   logger.info(`Shiprocket order created for ${order_id}: shipment_id=${shipment_id}`);

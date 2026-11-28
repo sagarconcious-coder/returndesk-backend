@@ -22,8 +22,11 @@ export const getWarehouseAddress = () => ({
 //   SHIPROCKET_WAREHOUSE_LOCATION to the new location's nickname.
 let cachedWarehousePickupLocation = process.env.SHIPROCKET_WAREHOUSE_LOCATION || null;
 
-export const resolveWarehousePickupLocation = async () => {
-  if (cachedWarehousePickupLocation) {
+// refresh: Shiprocket didn't recognise the cached nickname (e.g. after switching Shiprocket
+// accounts) — register "aeidth-warehouse" again. A location configured via
+// SHIPROCKET_WAREHOUSE_LOCATION is never re-registered.
+export const resolveWarehousePickupLocation = async ({ refresh = false } = {}) => {
+  if (cachedWarehousePickupLocation && !(refresh && !process.env.SHIPROCKET_WAREHOUSE_LOCATION)) {
     return cachedWarehousePickupLocation;
   }
   const registered = await registerPickupLocation(getWarehouseAddress(), "aeidth-warehouse");

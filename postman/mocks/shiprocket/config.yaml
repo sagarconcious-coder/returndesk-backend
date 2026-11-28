@@ -1,0 +1,10 @@
+version: 1
+name: shiprocket
+slug: shiprocket
+protocol: http
+port: 4510
+origin: apiv2.shiprocket.in
+scenarios:
+  - name: default
+    path: ./default.js
+    default: true

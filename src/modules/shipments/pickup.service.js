@@ -245,12 +245,12 @@ export const cancelPickupForShipment = async (shipment_id) => {
 // (dealer's profile, or the RMA's own address) and delivers to the Aeidth warehouse.
 // See bookCourier for the order → AWB → pickup steps and how failures are stored.
 const bookInbound = (rma, shipment) =>
-  bookCourier(shipment, async () => {
+  bookCourier(shipment, async ({ refreshPickupLocation } = {}) => {
     const dealer = await getDealerById(rma.dealer_id);
     const address = assertShippableAddress(resolvePickupAddress(dealer, rma), {
       source: rma.pickup_same_as_profile ? "profile" : "rma",
     });
-    const pickup_location = await resolveShiprocketPickupLocation(dealer, rma, address);
+    const pickup_location = await resolveShiprocketPickupLocation(dealer, rma, address, { refresh: refreshPickupLocation });
     return { pickup_location, customer: getWarehouseAddress(), parcel: await resolveParcel(rma) };
   });
 

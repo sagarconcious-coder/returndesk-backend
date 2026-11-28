@@ -36,6 +36,16 @@ const UPLOAD_NAME = new RegExp(`^[0-9a-f-]{36}\\.(${ALLOWED_EXTS})$`);
 
 const badRequest = (message) => Object.assign(new Error(message), { statusCode: 400 });
 
+// mkdir -p that tolerates a parallel request creating the same folder first: a dealer
+// dropping several files at once fires several uploads, and all but one mkdir lose that race.
+const ensureDir = async (sftp, dir) => {
+  try {
+    await sftp.mkdir(dir, true);
+  } catch (error) {
+    if ((await sftp.exists(dir)) !== "d") throw error;
+  }
+};
+
 //-----------------------////////////////////////////// Main function (store an uploaded file)
 // file = multer's in-memory file { originalname, mimetype, size, buffer }
 export const saveUpload = async (dealerId, file) => {
@@ -51,7 +61,7 @@ export const saveUpload = async (dealerId, file) => {
 
   const key = `${tmpFolder(dealerId)}${randomUUID()}.${type.ext}`;
   await withSftp(async (sftp) => {
-    await sftp.mkdir(posix.dirname(remotePath(key)), true);
+    await ensureDir(sftp, posix.dirname(remotePath(key)));
     await sftp.put(file.buffer, remotePath(key));
   });
   return { key };
@@ -93,7 +103,7 @@ export const verifyUploadedAttachments = async (dealerId, attachments = [], prod
           posix.dirname(key.slice(TMP_PREFIX.length)),
           serialPrefix ? `${serialPrefix}_${tmpName}` : tmpName,
         );
-        await sftp.mkdir(posix.dirname(remotePath(finalKey)), true);
+        await ensureDir(sftp, posix.dirname(remotePath(finalKey)));
         await sftp.rename(remotePath(key), remotePath(finalKey));
 
         verified.push({

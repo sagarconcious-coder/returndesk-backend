@@ -122,10 +122,10 @@ export const createShipment = async (rma_id, direction = SHIPMENT_DIRECTION.OUTB
 // pickup, or the admin-entered override — see resolveReturnAddress).
 // See bookCourier for the order → AWB → pickup steps and how failures are stored.
 const bookOutbound = (rma, shipment) =>
-  bookCourier(shipment, async () => {
+  bookCourier(shipment, async ({ refreshPickupLocation } = {}) => {
     const dealer = await getDealerById(rma.dealer_id);
     const customer = assertShippableAddress(resolveReturnAddress(dealer, rma, shipment), { source: "return" });
-    const pickup_location = await resolveWarehousePickupLocation();
+    const pickup_location = await resolveWarehousePickupLocation({ refresh: refreshPickupLocation });
     return { pickup_location, customer, parcel: await resolveParcel(rma) };
   });
 

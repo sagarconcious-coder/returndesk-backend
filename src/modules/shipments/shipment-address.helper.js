@@ -46,8 +46,10 @@ export const resolveReturnAddress = (dealer, rma, shipment) =>
 // the dealer's cached location when the RMA uses the dealer's profile
 // address (and caching a freshly registered one back onto the dealer), or
 // registering a fresh one-off location for a custom RMA address.
-export const resolveShiprocketPickupLocation = async (dealer, rma, address) => {
-  if (rma.pickup_same_as_profile && dealer.shiprocket_pickup_location) {
+// refresh: ignore the dealer's cached location and register the address again (used when
+// Shiprocket doesn't recognise the cached one, e.g. after switching Shiprocket accounts).
+export const resolveShiprocketPickupLocation = async (dealer, rma, address, { refresh = false } = {}) => {
+  if (rma.pickup_same_as_profile && dealer.shiprocket_pickup_location && !refresh) {
     return dealer.shiprocket_pickup_location;
   }
 
