@@ -61,7 +61,10 @@ export const saveUpload = async (dealerId, file) => {
 /////////////// Function to check the key
 // Verifies attachments the client says it uploaded, before they're saved on an RMA.
 // Client sends { file_name, key, kind } — never a file_url; we build that ourselves.
-export const verifyUploadedAttachments = async (dealerId, attachments = []) => {
+// productSerial (already verified by the caller) goes into the stored file name:
+// rma-attachments/<dealerId>/<SERIAL>_<uuid>.<ext> — the uuid keeps the public URL unguessable.
+export const verifyUploadedAttachments = async (dealerId, attachments = [], productSerial = "") => {
+  const serialPrefix = String(productSerial).replace(/[^A-Za-z0-9-]/g, "_").slice(0, 64);
   const prefix = tmpFolder(dealerId);
 
   for (const { file_name, key } of attachments) {
@@ -84,8 +87,12 @@ export const verifyUploadedAttachments = async (dealerId, attachments = []) => {
         }
 
         // Move out of tmp/ so the cleanup job doesn't delete it:
-        // tmp/rma-attachments/... -> rma-attachments/...
-        const finalKey = key.slice(TMP_PREFIX.length);
+        // tmp/rma-attachments/<dealer>/<uuid>.jpg -> rma-attachments/<dealer>/<SERIAL>_<uuid>.jpg
+        const tmpName = posix.basename(key);
+        const finalKey = posix.join(
+          posix.dirname(key.slice(TMP_PREFIX.length)),
+          serialPrefix ? `${serialPrefix}_${tmpName}` : tmpName,
+        );
         await sftp.mkdir(posix.dirname(remotePath(finalKey)), true);
         await sftp.rename(remotePath(key), remotePath(finalKey));
 
@@ -94,21 +101,23 @@ export const verifyUploadedAttachments = async (dealerId, attachments = []) => {
           kind: kind === "audio" ? "audio" : "file",
           file_url: `${env.FILES_PUBLIC_URL}/${finalKey}`,
           key: finalKey,
+          tmp_key: key, // where it came from — used to move it back if the RMA save fails
         });
       }
     } catch (error) {
       // One file failed — put the ones already moved back so the dealer can simply resubmit
-      await moveBackToTmp(sftp, verified.map((a) => a.key));
+      await moveBackToTmp(sftp, verified);
       throw error;
     }
     return verified;
   });
 };
 
-const moveBackToTmp = async (sftp, keys) => {
-  for (const key of keys) {
+// Moves verified attachments ({ key, tmp_key }) back to their original tmp/ path
+const moveBackToTmp = async (sftp, attachments) => {
+  for (const { key, tmp_key } of attachments) {
     try {
-      await sftp.rename(remotePath(key), remotePath(`${TMP_PREFIX}${key}`));
+      await sftp.rename(remotePath(key), remotePath(tmp_key));
     } catch (error) {
       logger.error(`Failed to move attachment ${key} back to tmp/: ${error.message}`);
     }
@@ -116,13 +125,13 @@ const moveBackToTmp = async (sftp, keys) => {
 };
 
 // Best-effort undo of verifyUploadedAttachments when the RMA save fails afterwards:
-// the files go back to tmp/, so a resubmit with the same keys works, and if the
-// dealer gives up the tmp/ cleanup job removes them.
-export const releaseAttachments = async (keys = []) => {
-  if (!keys.length) return;
+// the files go back to their tmp/ keys, so a resubmit with the same keys works, and if
+// the dealer gives up the tmp/ cleanup job removes them.
+export const releaseAttachments = async (attachments = []) => {
+  if (!attachments.length) return;
   try {
-    await withSftp((sftp) => moveBackToTmp(sftp, keys));
+    await withSftp((sftp) => moveBackToTmp(sftp, attachments));
   } catch (error) {
-    logger.error(`Failed to release attachments (${keys.join(", ")}): ${error.message}`);
+    logger.error(`Failed to release attachments (${attachments.map((a) => a.key).join(", ")}): ${error.message}`);
   }
 };
