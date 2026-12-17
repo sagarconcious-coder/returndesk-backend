@@ -29,6 +29,9 @@ export const addressProblems = (
   const problems = [];
   if (fields.includes("address_line1") && text(address_line1).length < MIN_ADDRESS_LENGTH) {
     problems.push(`${prefix}address must be at least ${MIN_ADDRESS_LENGTH} characters (house/shop no., street, area)`);
+  } else if (fields.includes("address_line1") && !/\d/.test(text(address_line1))) {
+    // Shiprocket rejects pickup addresses without a house/flat/road number
+    problems.push(`${prefix}address must include a house/flat/shop/road number`);
   }
   if (fields.includes("city") && !text(city)) problems.push(`${prefix}city is required`);
   if (fields.includes("state") && !text(state)) problems.push(`${prefix}state is required`);
