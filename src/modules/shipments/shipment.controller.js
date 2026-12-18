@@ -40,14 +40,20 @@ export const createShipmentController = async (req, res, next) => {
       return_address_city,
       return_address_state,
       return_address_pincode,
+      replacement_serial,
     } = req.body;
-    const shipment = await createShipment(rma_id, direction, {
-      return_address_same_as_pickup,
-      return_address_line1,
-      return_address_city,
-      return_address_state,
-      return_address_pincode,
-    });
+    const shipment = await createShipment(
+      rma_id,
+      direction,
+      {
+        return_address_same_as_pickup,
+        return_address_line1,
+        return_address_city,
+        return_address_state,
+        return_address_pincode,
+      },
+      { replacement_serial },
+    );
     const message =
       shipment.status === "NOT_SHIPPED"
         ? `Shipment created, but courier booking failed: ${shipment.pickup_error || "pickup not scheduled"}`

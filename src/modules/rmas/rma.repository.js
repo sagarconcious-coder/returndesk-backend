@@ -155,6 +155,14 @@ export const cancelRmaByDealer = async (id, dealer_id, reason = null) => {
   return result.rows[0];
 };
 
+// resolution_type: RMA_RESOLUTION.REPAIR | RMA_RESOLUTION.REPLACEMENT
+export const setRmaResolutionType = async (id, resolution_type, client = pool) => {
+  await client.query(`UPDATE rmas SET resolution_type = $1, updated_at = NOW() WHERE id = $2`, [
+    resolution_type,
+    id,
+  ]);
+};
+
 // Locks the given RMAs for the rest of the transaction and returns their current status
 export const lockRmasForUpdate = async (ids, client) => {
   const result = await client.query(`SELECT id, rma_number, status FROM rmas WHERE id = ANY($1::uuid[]) FOR UPDATE`, [

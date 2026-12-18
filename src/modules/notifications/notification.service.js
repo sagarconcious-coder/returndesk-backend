@@ -3,6 +3,7 @@ import { getIO } from "../../config/socket.js";
 import {
   NOTIFICATION_TYPE,
   NOTIFICATION_RECIPIENT_ROLE,
+  RMA_RESOLUTION,
 } from "../../common/constants/status.constants.js";
 import {
   createNotification,
@@ -51,6 +52,18 @@ const notifyAdmins = async ({ type, title, message, reference_id }) => {
   }
 };
 
+// The dealer already has a replacement for a REPLACEMENT RMA, so repairing the faulty unit
+// they sent back is internal — they aren't told about it.
+const isReplacement = (rma) => rma.resolution_type === RMA_RESOLUTION.REPLACEMENT;
+
+// Which leg a shipment is, in the dealer's / admin's words
+const shipmentLeg = (rma, shipment) =>
+  shipment.direction === "OUTBOUND"
+    ? isReplacement(rma)
+      ? `replacement (${shipment.item_serial})`
+      : "return"
+    : "pickup";
+
 // A) notifyRmaApproved(rma)
 // → called from rma.service.js after an RMA is approved
 export const notifyRmaApproved = (rma) =>
@@ -75,36 +88,42 @@ export const notifyRmaRejected = (rma) =>
 
 // C) notifyRepairStarted(rma)
 // → called from repair.service.js when a repair begins
-export const notifyRepairStarted = (rma) =>
-  notifyDealer({
+export const notifyRepairStarted = async (rma) => {
+  if (isReplacement(rma)) return;
+  await notifyDealer({
     dealer_id: rma.dealer_id,
     type: NOTIFICATION_TYPE.REPAIR_STARTED,
     title: "Repair Started",
     message: `Repair has started for your RMA ${rma.rma_number}.`,
     reference_id: rma.id,
   });
+};
 
 // D) notifyRepairCompleted(rma)
 // → called from repair.service.js when a repair is marked complete
-export const notifyRepairCompleted = (rma) =>
-  notifyDealer({
+export const notifyRepairCompleted = async (rma) => {
+  if (isReplacement(rma)) return;
+  await notifyDealer({
     dealer_id: rma.dealer_id,
     type: NOTIFICATION_TYPE.REPAIR_COMPLETED,
     title: "Repair Completed",
     message: `Repair for your RMA ${rma.rma_number} is complete.`,
     reference_id: rma.id,
   });
+};
 
 // E) notifyRepairUnrepairable(rma)
 // → called from repair.service.js when an item is found unrepairable
-export const notifyRepairUnrepairable = (rma) =>
-  notifyDealer({
+export const notifyRepairUnrepairable = async (rma) => {
+  if (isReplacement(rma)) return;
+  await notifyDealer({
     dealer_id: rma.dealer_id,
     type: NOTIFICATION_TYPE.REPAIR_UNREPAIRABLE,
     title: "Repair Update",
     message: `The item for your RMA ${rma.rma_number} was found to be unrepairable.`,
     reference_id: rma.id,
   });
+};
 
 // F) notifyShipmentUpdated(rma, shipment)
 // → called from shipment.service.js whenever a shipment's status changes
@@ -124,7 +143,7 @@ export const notifyShipmentUpdated = (rma, shipment) =>
     dealer_id: rma.dealer_id,
     type: NOTIFICATION_TYPE.SHIPMENT_UPDATED,
     title: "Shipment Update",
-    message: `The ${shipment.direction === "OUTBOUND" ? "return" : "pickup"} shipment for your RMA ${rma.rma_number} is ${
+    message: `The ${shipmentLeg(rma, shipment)} shipment for your RMA ${rma.rma_number} is ${
       SHIPMENT_STATUS_TEXT[shipment.status] || shipment.status
     }.`,
     reference_id: rma.id,
@@ -146,7 +165,7 @@ export const notifyAdminShipmentProblem = (rma, shipment) =>
   notifyAdmins({
     type: NOTIFICATION_TYPE.SHIPMENT_PROBLEM,
     title: "Shipment Problem",
-    message: `The ${shipment.direction === "OUTBOUND" ? "return" : "pickup"} shipment for RMA ${rma.rma_number} failed${
+    message: `The ${shipmentLeg(rma, shipment)} shipment for RMA ${rma.rma_number} failed${
       shipment.courier_status ? ` (courier: ${shipment.courier_status})` : ""
     }. Review it and cancel / re-book if needed.`,
     reference_id: rma.id,

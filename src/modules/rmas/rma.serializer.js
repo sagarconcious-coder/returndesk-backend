@@ -1,5 +1,6 @@
 import {
   RMA_STATUS,
+  RMA_RESOLUTION,
   REPAIR_STATUS,
   SHIPMENT_DIRECTION,
   SHIPMENT_STATUS,
@@ -10,12 +11,42 @@ import {
 const activeShipment = (shipments, direction) =>
   shipments.find((s) => s.direction === direction && s.status !== SHIPMENT_STATUS.CANCELLED);
 
+const isReplacement = (rma) => rma.resolution_type === RMA_RESOLUTION.REPLACEMENT;
+
+// Replacement RMA whose faulty-unit pickup was cancelled and not requested again. Only
+// flagged (the replacement shipment is left alone) — an admin decides what to do.
+export const isFaultyPickupCancelled = (rma, shipments) =>
+  isReplacement(rma) &&
+  !activeShipment(shipments, SHIPMENT_DIRECTION.INBOUND) &&
+  shipments.some((s) => s.direction === SHIPMENT_DIRECTION.INBOUND && s.status === SHIPMENT_STATUS.CANCELLED);
+
+// Replacement RMAs: the faulty unit (inbound) and the replacement (outbound) travel at
+// the same time, in either order, so the label follows both. A repair logged on the
+// faulty unit after it arrives is internal and doesn't change the label.
+const replacementStatusLabel = (shipments) => {
+  const inbound = activeShipment(shipments, SHIPMENT_DIRECTION.INBOUND);
+  const outbound = activeShipment(shipments, SHIPMENT_DIRECTION.OUTBOUND);
+  const faultyReceived = inbound?.status === SHIPMENT_STATUS.DELIVERED;
+  const replacementDelivered = outbound?.status === SHIPMENT_STATUS.DELIVERED;
+
+  if (faultyReceived && replacementDelivered) return "Completed";
+  if (outbound?.status === SHIPMENT_STATUS.FAILED_DELIVERY) return "Replacement Failed Delivery";
+  if (!outbound) return "Replacement Not Sent"; // its shipment was cancelled
+  if (replacementDelivered) return "Replacement Delivered – Awaiting Faulty Unit";
+  // the replacement's courier booking hasn't gone through yet (retry from Shipments) —
+  // nothing is on its way to the dealer, whether or not the faulty unit has arrived
+  if (outbound.status === SHIPMENT_STATUS.NOT_SHIPPED) return "Replacement Pending";
+  if (faultyReceived) return "Faulty Unit Received – Replacement In Transit";
+  return "Replacement Dispatched";
+};
+
 // Frontend-facing status labels, derived from RMA + repair + shipment state
 // (the frontend was built against a richer status vocabulary than the raw RMA_STATUS enum)
 export const deriveStatusLabel = (rma, repair, shipments) => {
   if (rma.status === RMA_STATUS.PENDING) return "Pending Approval";
   if (rma.status === RMA_STATUS.REJECTED) return "Rejected";
   if (rma.status === RMA_STATUS.CANCELLED) return "Cancelled";
+  if (isReplacement(rma)) return replacementStatusLabel(shipments);
 
   const outbound = activeShipment(shipments, SHIPMENT_DIRECTION.OUTBOUND);
   if (outbound?.status === SHIPMENT_STATUS.DELIVERED) return "Completed";
@@ -94,6 +125,7 @@ export const serializeShipment = (shipment, rma_number) => ({
   shipped_on: formatDate(shipment.shipped_at),
   eta: formatDate(shipment.delivered_at),
   direction: shipment.direction,
+  item_serial: shipment.item_serial || null, // the charger in this parcel
   // raw fields for admin UI logic (e.g. deciding whether to show "Retry Pickup"/"Retry Shipment")
   awb_code: shipment.awb_code,
   pickup_error: shipment.pickup_error,
@@ -167,8 +199,8 @@ const buildStatusHistory = (rma, repair, shipments) => {
   for (const shipment of shipments) {
     const leg =
       shipment.direction === SHIPMENT_DIRECTION.INBOUND
-        ? "Inbound"
-        : "Outbound";
+        ? isReplacement(rma) ? "Faulty unit" : "Inbound"
+        : isReplacement(rma) ? `Replacement (${shipment.item_serial})` : "Outbound";
     if (shipment.status_history?.length) {
       for (const entry of shipment.status_history) {
         history.push({
@@ -226,6 +258,13 @@ const buildStatusHistory = (rma, repair, shipments) => {
     .map(({ at, ...entry }) => ({ date: formatDate(at), ...entry }));
 };
 
+// The replacement unit sent for a replacement RMA (live shipment, else the latest one)
+const replacementSerial = (rma, shipments) => {
+  if (!isReplacement(rma)) return null;
+  const outbound = shipments.filter((s) => s.direction === SHIPMENT_DIRECTION.OUTBOUND); // newest first
+  return (activeShipment(outbound, SHIPMENT_DIRECTION.OUTBOUND) || outbound[0])?.item_serial || null;
+};
+
 // Serializes a bare RMA row for list views (my-rmas, admin list) — no sub-resources
 export const serializeRmaSummary = (rma, repair, shipments) => {
   const inbound = activeShipment(shipments, SHIPMENT_DIRECTION.INBOUND);
@@ -237,6 +276,9 @@ export const serializeRmaSummary = (rma, repair, shipments) => {
     product: rma.product_name,
     serial_number: rma.product_serial,
     status: deriveStatusLabel(rma, repair, shipments),
+    resolution_type: rma.resolution_type,
+    replacement_serial: replacementSerial(rma, shipments),
+    faulty_pickup_cancelled: isFaultyPickupCancelled(rma, shipments),
     created_at: formatDate(rma.created_at),
     needs_pickup_retry: !!needsPickupRetry,
     inbound_shipment_id: needsPickupRetry ? inbound.id : null,
@@ -256,6 +298,11 @@ export const serializeRmaDetail = (
   status: deriveStatusLabel(rma, repair, shipments),
   product: rma.product_name,
   serial_number: rma.product_serial,
+  // REPAIR: the dealer's unit is repaired and shipped back; REPLACEMENT: a new unit was
+  // sent with the pickup (replacement_serial), faulty unit → replacement mapping
+  resolution_type: rma.resolution_type,
+  replacement_serial: replacementSerial(rma, shipments),
+  faulty_pickup_cancelled: isFaultyPickupCancelled(rma, shipments),
   warranty_status: rma.warranty_status,
   warranty_expiry: formatDateOnly(rma.warranty_expiry),
   issue_type: rma.issue_type,

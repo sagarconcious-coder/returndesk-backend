@@ -15,7 +15,7 @@ export const createPickupRequest = async (dealer_id, client = pool) => {
 export const getRmasAwaitingPickup = async () => {
   const result = await pool.query(
     `SELECT r.id, r.rma_number, r.product_name, r.product_serial, r.created_at,
-            r.pickup_same_as_profile, r.pickup_address_line1, r.pickup_city, r.pickup_pincode,
+            r.pickup_same_as_profile, r.pickup_address_line1, r.pickup_city, r.pickup_pincode, r.resolution_type,
             d.id AS dealer_id, d.full_name, d.business_name, d.mobile,
             d.address_line1 AS dealer_address_line1, d.city AS dealer_city, d.pincode AS dealer_pincode
        FROM rmas r

@@ -10,6 +10,7 @@ import {
   listProducts,
 } from "./product.repository.js";
 import { findOpenRmaBySerial } from "../rmas/rma.repository.js";
+import { getReplacementLinksForSerials, countShipmentsForItemSerial } from "../shipments/shipment.repository.js";
 import { DISPATCH_MODE, DEFAULT_WARRANTY_MONTHS } from "./product.schema.js";
 import { WARRANTY_STATUS } from "../rmas/rma.schema.js";
 
@@ -140,6 +141,18 @@ export const verifyProductBySerial = async (serial, requesting_dealer_id = null)
   if (!product.grn_date) {
     throw badRequest("Product has not been received yet (no GRN date) — warranty has not started");
   }
+  // A unit that was swapped for a replacement is no longer with the dealer — any new
+  // issue is raised against the replacement they now have
+  const replacedBy = (await getReplacementLinksForSerials([product.serial_number])).find(
+    (link) => link.faulty_serial === product.serial_number,
+  );
+  if (replacedBy) {
+    throw httpError(
+      `This unit was replaced by ${replacedBy.replacement_serial} (${replacedBy.rma_number}) — raise the RMA against ${replacedBy.replacement_serial}`,
+      409,
+    );
+  }
+
   const { warranty_expiry, warranty_status } = computeWarranty(product.grn_date, product.warranty_months);
   const openRma = await findOpenRmaBySerial(product.serial_number);
   return {
@@ -222,6 +235,13 @@ export const registerProductsBulk = async (rows) => {
   }
 };
 
+// A replacement unit is linked to its RMA by serial through the shipment that carried it
+const assertNotShipped = async (serial_number, action) => {
+  if ((await countShipmentsForItemSerial(serial_number)) > 0) {
+    throw httpError(`${action} — ${serial_number} has been sent in an RMA shipment (e.g. as a replacement)`, 409);
+  }
+};
+
 ///////////////////////////////////////////////////////////////////////////// D) updateProduct(id, data)
 // → admin-only: full update of a product's details (same rules as registering).
 // The serial can't be changed once an RMA references it — RMAs link to products by serial.
@@ -238,6 +258,7 @@ export const updateProduct = async (id, data) => {
         409,
       );
     }
+    await assertNotShipped(existing.serial_number, "Serial number can't be changed");
   }
 
   try {
@@ -261,6 +282,7 @@ export const deleteProduct = async (id) => {
       409,
     );
   }
+  await assertNotShipped(existing.serial_number, "Can't delete");
   return deleteProductInRepo(id);
 };
 
@@ -275,5 +297,19 @@ export const getProducts = async ({ search, page = 1, limit = 50 } = {}) => {
     offset: (safePage - 1) * safeLimit,
   });
 
-  return { products: products.map(withWarranty), total, page: safePage, limit: safeLimit };
+  // "Replaced by / Replacement for" — replacement RMAs this page's serials take part in
+  const links = await getReplacementLinksForSerials(products.map((p) => p.serial_number));
+  const withLinks = (p) => {
+    const replacedBy = links.find((l) => l.faulty_serial === p.serial_number);
+    const replacementFor = links.find((l) => l.replacement_serial === p.serial_number);
+    return {
+      ...withWarranty(p),
+      replaced_by: replacedBy ? { serial_number: replacedBy.replacement_serial, rma_number: replacedBy.rma_number } : null,
+      replacement_for: replacementFor
+        ? { serial_number: replacementFor.faulty_serial, rma_number: replacementFor.rma_number }
+        : null,
+    };
+  };
+
+  return { products: products.map(withLinks), total, page: safePage, limit: safeLimit };
 };

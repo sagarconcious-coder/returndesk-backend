@@ -3,17 +3,33 @@ import pool from "../../config/db.js";
 
 ///////////////////////////////////////////// 0) Create INBOUND Shipment for Pickup
 
+// item_serial: the charger in the parcel — the RMA's own (faulty) unit
 export const createShipmentForPickup = async (
   rma_id,
   pickup_request_id,
+  item_serial,
   client = pool,
 ) => {
   const result = await client.query(
     `
-      INSERT INTO rma_shipments (rma_id,direction,pickup_request_id)
-      VALUES ($1,'INBOUND',$2) RETURNING *
+      INSERT INTO rma_shipments (rma_id,direction,pickup_request_id,item_serial)
+      VALUES ($1,'INBOUND',$2,$3) RETURNING *
     `,
-    [rma_id, pickup_request_id],
+    [rma_id, pickup_request_id, item_serial],
+  );
+  return result.rows[0];
+};
+
+///////////////////////////////////////////// 0a) Create OUTBOUND Shipment for a replacement unit
+// Sent at the same time as the faulty unit's pickup, to the same address it's picked up
+// from. Not linked to the pickup request — that groups what the courier collects.
+export const createReplacementShipment = async (rma_id, item_serial, client = pool) => {
+  const result = await client.query(
+    `
+      INSERT INTO rma_shipments (rma_id,direction,item_serial)
+      VALUES ($1,'OUTBOUND',$2) RETURNING *
+    `,
+    [rma_id, item_serial],
   );
   return result.rows[0];
 };
@@ -37,7 +53,8 @@ export const getInboundShipmentByRmaId = async (rma_id, client = pool) =>
 ///////////////////////////////////////////// 1) Function to create shipment
 // returnAddress is only meaningful for OUTBOUND shipments — see
 // shipment-address.helper.js's resolveReturnAddress for how it's used.
-export const createShipment = async (rma_id, direction, returnAddress = {}) => {
+// item_serial: the charger in the parcel — the RMA's own unit, or a replacement
+export const createShipment = async (rma_id, direction, returnAddress = {}, item_serial = null, client = pool) => {
   const {
     return_address_same_as_pickup = true,
     return_address_line1 = null,
@@ -46,12 +63,12 @@ export const createShipment = async (rma_id, direction, returnAddress = {}) => {
     return_address_pincode = null,
   } = returnAddress;
 
-  const result = await pool.query(
+  const result = await client.query(
     `
       INSERT INTO rma_shipments
         (rma_id, direction, return_address_same_as_pickup, return_address_line1,
-         return_address_city, return_address_state, return_address_pincode)
-      VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *
+         return_address_city, return_address_state, return_address_pincode, item_serial)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *
     `,
     [
       rma_id,
@@ -61,6 +78,7 @@ export const createShipment = async (rma_id, direction, returnAddress = {}) => {
       return_address_city,
       return_address_state,
       return_address_pincode,
+      item_serial,
     ],
   );
 
@@ -263,4 +281,32 @@ export const setShipmentCourierStatus = async (id, courier_status) => {
     String(courier_status).slice(0, 100),
     id,
   ]);
+};
+
+//////////////////////////////////////// Replacement links for a serial
+// Replacement RMAs where this serial is the faulty unit or the replacement sent for it
+// (live replacement shipments only), newest first — for "Replaced by / Replacement for".
+export const getReplacementLinksForSerials = async (serials) => {
+  if (!serials.length) return [];
+  const result = await pool.query(
+    `SELECT r.rma_number, r.product_serial AS faulty_serial, s.item_serial AS replacement_serial,
+            s.status AS replacement_status, s.created_at
+       FROM rmas r
+       JOIN rma_shipments s
+         ON s.rma_id = r.id AND s.direction = 'OUTBOUND' AND s.status <> 'CANCELLED'
+      WHERE r.resolution_type = 'REPLACEMENT'
+        AND (r.product_serial = ANY($1::text[]) OR s.item_serial = ANY($1::text[]))
+      ORDER BY s.created_at DESC`,
+    [serials],
+  );
+  return result.rows;
+};
+
+// How many shipments carry this serial as their item (a registered replacement can't be
+// deleted / renamed once it has been sent)
+export const countShipmentsForItemSerial = async (serial, client = pool) => {
+  const result = await client.query(`SELECT COUNT(*)::int AS count FROM rma_shipments WHERE item_serial = $1`, [
+    serial,
+  ]);
+  return result.rows[0].count;
 };

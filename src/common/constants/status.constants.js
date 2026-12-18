@@ -19,6 +19,13 @@ export const RMA_STATUS = {
   CANCELLED: "CANCELLED", // withdrawn by the dealer
 };
 
+// How an RMA is resolved: repair the dealer's charger, or send a replacement
+// at the same time as the faulty one is picked up
+export const RMA_RESOLUTION = {
+  REPAIR: "REPAIR",
+  REPLACEMENT: "REPLACEMENT",
+};
+
 export const OTP_PURPOSE = {
   REGISTRATION: "REGISTRATION",
   PASSWORD_RESET: "PASSWORD_RESET",

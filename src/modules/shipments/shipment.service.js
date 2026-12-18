@@ -2,6 +2,7 @@ import {
   SHIPMENT_STATUS,
   SHIPMENT_DIRECTION,
   REPAIR_STATUS,
+  RMA_RESOLUTION,
 } from "../../common/constants/status.constants.js";
 import * as shipmentRepo from "./shipment.repository.js";
 import { getRmaByIdOrNumber } from "../rmas/rma.repository.js";
@@ -15,6 +16,13 @@ import { assertValidAddress } from "../../common/utils/address.util.js";
 import { applyShipmentUpdate } from "./shipment-status.js";
 import { bookCourier } from "./courier-booking.helper.js";
 import { resolveParcel } from "./parcel.helper.js";
+import {
+  normalizeReplacementSerial,
+  checkReplacementUnit,
+  registerReplacementUnit,
+  replacementConflict,
+} from "./replacement.helper.js";
+import pool from "../../config/db.js";
 
 // A) getAllShipments(status, direction) — admin list view
 export const getAllShipments = async (status, direction, paging) => {
@@ -34,7 +42,17 @@ export const getAllShipments = async (status, direction, paging) => {
 //   goes back to the dealer, just unfixed)
 // → returnAddress (OUTBOUND only): { return_address_same_as_pickup, return_address_line1/city/state/pincode }
 //   — admin's choice of where to ship the repaired item back to; defaults to the original pickup address
-export const createShipment = async (rma_id, direction = SHIPMENT_DIRECTION.OUTBOUND, returnAddress = {}) => {
+// → replacement RMAs (resolution_type REPLACEMENT): the replacement normally ships with the
+//   pickup request; this sends another one after that shipment was cancelled (lost,
+//   returned to sender, wrong unit). No repair needed. replacement_serial is required —
+//   a new serial (registered with the faulty unit's warranty), or a unit from one of this
+//   RMA's cancelled replacement shipments being sent again.
+export const createShipment = async (
+  rma_id,
+  direction = SHIPMENT_DIRECTION.OUTBOUND,
+  returnAddress = {},
+  { replacement_serial } = {},
+) => {
   if (direction !== SHIPMENT_DIRECTION.OUTBOUND) {
     const error = new Error(
       direction === SHIPMENT_DIRECTION.INBOUND
@@ -52,7 +70,8 @@ export const createShipment = async (rma_id, direction = SHIPMENT_DIRECTION.OUTB
     throw error;
   }
 
-  if (direction === SHIPMENT_DIRECTION.OUTBOUND) {
+  const isReplacement = rma.resolution_type === RMA_RESOLUTION.REPLACEMENT;
+  if (direction === SHIPMENT_DIRECTION.OUTBOUND && !isReplacement) {
     const repair = await getRepairByRmaId(rma.id);
     const finished =
       repair?.status === REPAIR_STATUS.COMPLETED ||
@@ -64,6 +83,21 @@ export const createShipment = async (rma_id, direction = SHIPMENT_DIRECTION.OUTB
       error.statusCode = 403;
       throw error;
     }
+  }
+
+  let replacementSerial = null;
+  let faulty = null; // set when the replacement still has to be registered as a product
+  if (isReplacement) {
+    replacementSerial = normalizeReplacementSerial(replacement_serial);
+    if (!replacementSerial) {
+      const error = new Error("replacement_serial is required — this RMA is resolved by sending a replacement");
+      error.statusCode = 400;
+      throw error;
+    }
+    const previousSerials = (await shipmentRepo.getShipmentsByRmaId(rma.id))
+      .filter((s) => s.direction === SHIPMENT_DIRECTION.OUTBOUND && s.status === SHIPMENT_STATUS.CANCELLED)
+      .map((s) => s.item_serial);
+    ({ faulty } = await checkReplacementUnit(rma, replacementSerial, { previousSerials }));
   }
 
   // A manually entered return address must be shippable before we create anything
@@ -92,9 +126,22 @@ export const createShipment = async (rma_id, direction = SHIPMENT_DIRECTION.OUTB
   }
 
   let shipment;
+  const client = await pool.connect();
   try {
-    shipment = await shipmentRepo.createShipment(rma.id, direction, returnAddress);
+    await client.query("BEGIN");
+    if (faulty) await registerReplacementUnit(faulty, replacementSerial, client);
+    shipment = await shipmentRepo.createShipment(
+      rma.id,
+      direction,
+      returnAddress,
+      replacementSerial ?? rma.product_serial,
+      client,
+    );
+    await client.query("COMMIT");
   } catch (error) {
+    await client.query("ROLLBACK");
+    const replacementError = replacementConflict(error);
+    if (replacementError) throw replacementError;
     if (error.code === "23505") {
       const conflict = new Error(
         `RMA already has an active ${direction.toLowerCase()} shipment`,
@@ -103,6 +150,8 @@ export const createShipment = async (rma_id, direction = SHIPMENT_DIRECTION.OUTB
       throw conflict;
     }
     throw error;
+  } finally {
+    client.release();
   }
 
   // Awaited (unlike the inbound batch path) — Ship Back is a single admin
@@ -121,7 +170,7 @@ export const createShipment = async (rma_id, direction = SHIPMENT_DIRECTION.OUTB
 // location and delivers to the shipment's chosen return address (same as
 // pickup, or the admin-entered override — see resolveReturnAddress).
 // See bookCourier for the order → AWB → pickup steps and how failures are stored.
-const bookOutbound = (rma, shipment) =>
+export const bookOutbound = (rma, shipment) =>
   bookCourier(shipment, async ({ refreshPickupLocation } = {}) => {
     const dealer = await getDealerById(rma.dealer_id);
     const customer = assertShippableAddress(resolveReturnAddress(dealer, rma, shipment), { source: "return" });

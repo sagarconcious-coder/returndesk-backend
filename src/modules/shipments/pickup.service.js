@@ -1,13 +1,26 @@
-import { SHIPMENT_STATUS, SHIPMENT_DIRECTION, RMA_STATUS } from "../../common/constants/status.constants.js";
+import {
+  SHIPMENT_STATUS,
+  SHIPMENT_DIRECTION,
+  RMA_STATUS,
+  RMA_RESOLUTION,
+} from "../../common/constants/status.constants.js";
 import { createPickupRequest, getRmasAwaitingPickup, syncPickupRequestStatus } from "./pickup.repository.js";
 import {
   createShipmentForPickup,
+  createReplacementShipment,
   getInboundShipmentByRmaId,
   getShipmentById,
   getShipmentByAwb,
   setShipmentCourierStatus,
 } from "./shipment.repository.js";
-import { getRmaByIdOrNumber, lockRmasForUpdate } from "../rmas/rma.repository.js";
+import { getRmaByIdOrNumber, lockRmasForUpdate, setRmaResolutionType } from "../rmas/rma.repository.js";
+import { bookOutbound } from "./shipment.service.js";
+import {
+  normalizeReplacementSerial,
+  checkReplacementUnit,
+  registerReplacementUnit,
+  replacementConflict,
+} from "./replacement.helper.js";
 import { getDealerById } from "../dealers/dealer.repository.js";
 import {
   resolvePickupAddress,
@@ -50,6 +63,9 @@ export const getPickupQueueByDealer = async () => {
       rma_number: row.rma_number,
       product: row.product_name,
       serial_number: row.product_serial,
+      // REPLACEMENT: its replacement was already sent (the first pickup was cancelled) —
+      // the queue then offers a plain pickup only
+      resolution_type: row.resolution_type,
       pickup_same_as_profile: row.pickup_same_as_profile,
       pickup_address: row.pickup_same_as_profile
         ? null
@@ -60,9 +76,15 @@ export const getPickupQueueByDealer = async () => {
   return [...groups.values()];
 };
 
+const httpError = (message, statusCode) => Object.assign(new Error(message), { statusCode });
+
 // A) requestPickupForRmas(rma_ids)
 // → admin selects one or more APPROVED RMAs (same dealer) and requests a
 //   courier pickup for all of them at once
+// → each entry is an RMA id/number (repair), or { rma_id, replacement_serial } to send
+//   a new charger at the same time: the replacement is registered as a product with the
+//   faulty unit's warranty (same grn_date + warranty_months) and gets its own OUTBOUND
+//   shipment, booked alongside the pickup
 export const requestPickupForRmas = async (rma_ids) => {
   if (!Array.isArray(rma_ids) || rma_ids.length === 0) {
     const error = new Error("rma_ids must be non empty array");
@@ -70,13 +92,31 @@ export const requestPickupForRmas = async (rma_ids) => {
     throw error;
   }
 
-  const rmas = await Promise.all(rma_ids.map((id) => getRmaByIdOrNumber(id)));
+  const items = rma_ids.map((entry) =>
+    entry && typeof entry === "object"
+      ? { rma_id: entry.rma_id, replacement_serial: normalizeReplacementSerial(entry.replacement_serial) }
+      : { rma_id: entry, replacement_serial: null },
+  );
+
+  const replacementSerials = items.map((i) => i.replacement_serial).filter(Boolean);
+  const duplicateSerial = replacementSerials.find((s, i) => replacementSerials.indexOf(s) !== i);
+  if (duplicateSerial) throw httpError(`Replacement serial ${duplicateSerial} is used for more than one RMA`, 400);
+
+  const rmas = await Promise.all(items.map((i) => getRmaByIdOrNumber(i.rma_id)));
 
   const missingIndex = rmas.findIndex((rma) => !rma);
   if (missingIndex !== -1) {
-    const error = new Error(`RMA not found: ${rma_ids[missingIndex]}`);
+    const error = new Error(`RMA not found: ${items[missingIndex].rma_id}`);
     error.statusCode = 404;
     throw error;
+  }
+
+  // rma.id → replacement serial, for the RMAs getting a replacement
+  const replacementOf = new Map(
+    rmas.map((rma, i) => [rma.id, items[i].replacement_serial]).filter(([, serial]) => serial),
+  );
+  if (new Set(rmas.map((r) => r.id)).size !== rmas.length) {
+    throw httpError("The same RMA is selected more than once", 400);
   }
 
   const dealerIds = new Set(rmas.map((rma) => rma.dealer_id));
@@ -107,10 +147,31 @@ export const requestPickupForRmas = async (rma_ids) => {
     throw error;
   }
 
+  // Replacements: the faulty unit must be registered (its warranty is copied) and the
+  // replacement must be a fresh serial, registered here.
+  // rma.id → the faulty unit's products row
+  const faultyProducts = new Map();
+  for (const rma of rmas) {
+    const replacementSerial = replacementOf.get(rma.id);
+    if (!replacementSerial) continue;
+
+    // A re-requested pickup (after the first was cancelled) on a replacement RMA: its
+    // replacement was already sent — a new one is sent from the RMA page instead
+    if (rma.resolution_type === RMA_RESOLUTION.REPLACEMENT) {
+      throw httpError(
+        `RMA ${rma.rma_number} already has a replacement — request the pickup without one, or use Send Replacement on the RMA`,
+        409,
+      );
+    }
+    const { faulty } = await checkReplacementUnit(rma, replacementSerial);
+    faultyProducts.set(rma.id, faulty);
+  }
+
   const dealer_id = rmas[0].dealer_id;
   const client = await pool.connect();
   let pickupRequest;
   let shipments;
+  let replacementShipments;
   try {
     await client.query("BEGIN");
     // Re-check under a row lock: the dealer may have cancelled since the check above
@@ -125,14 +186,25 @@ export const requestPickupForRmas = async (rma_ids) => {
 
     // shipments, paired with the RMA each one belongs to (each RMA may have its own pickup address)
     shipments = [];
+    replacementShipments = [];
     for (const rma of rmas) {
-      const shipment = await createShipmentForPickup(rma.id, pickupRequest.id, client);
+      const shipment = await createShipmentForPickup(rma.id, pickupRequest.id, rma.product_serial, client);
       shipments.push({ shipment, rma });
+
+      const replacementSerial = replacementOf.get(rma.id);
+      if (!replacementSerial) continue;
+
+      await registerReplacementUnit(faultyProducts.get(rma.id), replacementSerial, client);
+      await setRmaResolutionType(rma.id, RMA_RESOLUTION.REPLACEMENT, client);
+      const replacement = await createReplacementShipment(rma.id, replacementSerial, client);
+      replacementShipments.push({ shipment: replacement, rma });
     }
 
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK");
+    const replacementError = replacementConflict(error);
+    if (replacementError) throw replacementError;
     if (error.code === "23505") {
       const conflict = new Error(
         "One or more selected RMAs already have a pickup requested",
@@ -151,16 +223,20 @@ export const requestPickupForRmas = async (rma_ids) => {
   // roll back or fail the admin's pickup request.
   await createInboundOrdersForBatch(pickupRequest, shipments);
   await syncPickupRequestStatus(pickupRequest.id).catch(() => {});
+  await createReplacementOrdersForBatch(replacementShipments);
 
-  // Re-fetch — createInboundOrdersForBatch updates awb_code/pickup_error in
-  // the DB via shipment.id, not on these in-memory objects, so the admin's
+  // Re-fetch — the batch helpers update awb_code/pickup_error in the DB via
+  // shipment.id, not on these in-memory objects, so the admin's
   // response needs a fresh read to reflect whether Shiprocket actually
   // succeeded (used by the frontend to show a real success/failure message).
   const finalShipments = await Promise.all(
     shipments.map((s) => getShipmentById(s.shipment.id)),
   );
+  const finalReplacementShipments = await Promise.all(
+    replacementShipments.map((s) => getShipmentById(s.shipment.id)),
+  );
 
-  return { pickupRequest, shipments: finalShipments };
+  return { pickupRequest, shipments: finalShipments, replacementShipments: finalReplacementShipments };
 };
 
 // B) retryPickupForShipment(shipment_id)
@@ -267,6 +343,19 @@ const createInboundOrdersForBatch = async (pickupRequest, shipments) => {
       logger.error(
         `Courier booking failed for RMA ${rma.rma_number} (pickup request ${pickupRequest.id}): ${error.message}`,
       );
+    }
+  }
+};
+
+// Same as above for replacement units (warehouse → dealer), booked through the normal
+// ship-back path. Best-effort: a failure is stored as pickup_error and retried from
+// the Shipments tab.
+const createReplacementOrdersForBatch = async (shipments) => {
+  for (const { shipment, rma } of shipments) {
+    try {
+      await bookOutbound(rma, shipment);
+    } catch (error) {
+      logger.error(`Replacement courier booking failed for RMA ${rma.rma_number}: ${error.message}`);
     }
   }
 };
