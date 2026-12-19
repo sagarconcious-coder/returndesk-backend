@@ -109,19 +109,18 @@ export const getAllRmas = async (status = null, dealer_id = null, paging) => {
 
   if (status) {
     params.push(status);
-    conditions.push(`status = $${params.length}`);
-    // query += ` WHERE status = $1`;
+    conditions.push(`r.status = $${params.length}`);
   }
   if (dealer_id) {
-    // query += ` AND WHERE dealer_id = $2`;
     params.push(dealer_id);
-    conditions.push(`dealer_id  = $${params.length}`);
+    conditions.push(`r.dealer_id = $${params.length}`);
   }
-  let query = `SELECT * FROM rmas`;
+  // dealer_mobile: the courier's contact when the RMA has no pickup_phone of its own
+  let query = `SELECT r.*, d.mobile AS dealer_mobile FROM rmas r JOIN dealers d ON d.id = r.dealer_id`;
   if (conditions.length) {
     query += ` WHERE ${conditions.join(" AND ")}`;
   }
-  query += ` ORDER BY created_at DESC`;
+  query += ` ORDER BY r.created_at DESC`;
   query += pagingSql(params, paging);
   const result = await pool.query(query, params);
   return result.rows;

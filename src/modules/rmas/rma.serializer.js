@@ -279,6 +279,9 @@ export const serializeRmaSummary = (rma, repair, shipments) => {
     resolution_type: rma.resolution_type,
     replacement_serial: replacementSerial(rma, shipments),
     faulty_pickup_cancelled: isFaultyPickupCancelled(rma, shipments),
+    // Number the courier calls for the pickup: the contact entered with a different pickup
+    // address, else the dealer's mobile (dealer_mobile is only joined in by the admin list)
+    contact_mobile: rma.pickup_phone || rma.dealer_mobile || null,
     created_at: formatDate(rma.created_at),
     needs_pickup_retry: !!needsPickupRetry,
     inbound_shipment_id: needsPickupRetry ? inbound.id : null,
