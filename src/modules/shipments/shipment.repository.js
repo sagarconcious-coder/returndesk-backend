@@ -34,6 +34,21 @@ export const createReplacementShipment = async (rma_id, item_serial, client = po
   return result.rows[0];
 };
 
+///////////////////////////////////////////// 0a-2) Record a replacement handed over / dispatched outside the system
+// An OUTBOUND shipment that is already DELIVERED, with no courier booking. Everything that
+// follows replacements (replacement_serial, Replaced by / Replacement for, status labels,
+// the guard on deleting a sent unit) reads it like any other replacement shipment.
+export const createManualReplacementShipment = async (rma_id, item_serial, client = pool) => {
+  const result = await client.query(
+    `
+      INSERT INTO rma_shipments (rma_id, direction, carrier, status, item_serial, shipped_at, delivered_at)
+      VALUES ($1, 'OUTBOUND', 'Manual', 'DELIVERED', $2, NOW(), NOW()) RETURNING *
+    `,
+    [rma_id, item_serial],
+  );
+  return result.rows[0];
+};
+
 ///////////////////////////////////////////// 0b) Get existing active (non-cancelled) shipment for an RMA+direction, if any
 // Mirrors the rma_shipments_one_active_inbound_per_rma / _outbound_per_rma
 // partial unique indexes — a CANCELLED shipment doesn't count as "already requested".

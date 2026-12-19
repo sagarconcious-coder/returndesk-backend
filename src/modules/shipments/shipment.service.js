@@ -3,9 +3,10 @@ import {
   SHIPMENT_DIRECTION,
   REPAIR_STATUS,
   RMA_RESOLUTION,
+  RMA_STATUS,
 } from "../../common/constants/status.constants.js";
 import * as shipmentRepo from "./shipment.repository.js";
-import { getRmaByIdOrNumber } from "../rmas/rma.repository.js";
+import { getRmaByIdOrNumber, lockRmasForUpdate, setRmaResolutionType } from "../rmas/rma.repository.js";
 import { resolveReturnAddress, assertShippableAddress } from "./shipment-address.helper.js";
 import { resolveWarehousePickupLocation } from "./warehouse-address.helper.js";
 import { getRepairByRmaId } from "../repairs/repair.repository.js";
@@ -164,6 +165,78 @@ export const createShipment = async (
     logger.error(`Outbound courier booking failed for shipment ${shipment.id}: ${error.message}`);
     return shipmentRepo.getShipmentById(shipment.id);
   }
+};
+
+// B-2) recordManualReplacement(rma_id, replacement_serial) — admin
+// A replacement charger already sent outside the system (handed over, or dispatched without
+// a booking here). Registers it with the faulty unit's warranty, marks the RMA as resolved
+// by replacement and records it as a delivered outbound shipment — the same trail a
+// replacement sent through the system leaves, so lists, products and labels pick it up.
+export const recordManualReplacement = async (rma_id, replacement_serial) => {
+  const rma = await getRmaByIdOrNumber(rma_id);
+  if (!rma) {
+    const error = new Error("RMA not found");
+    error.statusCode = 404;
+    throw error;
+  }
+  if (rma.status !== RMA_STATUS.APPROVED) {
+    const error = new Error(`RMA ${rma.rma_number} is not approved (status: ${rma.status})`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const serial = normalizeReplacementSerial(replacement_serial);
+  if (!serial) {
+    const error = new Error("replacement_serial is required");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // A replacement on its way / delivered, or the repaired unit shipped back, already settles the RMA
+  const outbound = await shipmentRepo.getActiveShipmentByRmaId(rma.id, SHIPMENT_DIRECTION.OUTBOUND);
+  if (outbound) {
+    const error = new Error(
+      outbound.item_serial && outbound.item_serial !== rma.product_serial
+        ? `RMA ${rma.rma_number} already has a replacement (${outbound.item_serial})`
+        : `RMA ${rma.rma_number} already has a return shipment for the dealer's unit`,
+    );
+    error.statusCode = 409;
+    throw error;
+  }
+
+  // A unit sent on one of this RMA's cancelled replacement shipments is registered already
+  const previousSerials = (await shipmentRepo.getShipmentsByRmaId(rma.id))
+    .filter((s) => s.direction === SHIPMENT_DIRECTION.OUTBOUND && s.status === SHIPMENT_STATUS.CANCELLED)
+    .map((s) => s.item_serial);
+  const { faulty } = await checkReplacementUnit(rma, serial, { previousSerials });
+
+  const client = await pool.connect();
+  let shipment;
+  try {
+    await client.query("BEGIN");
+    // re-check under the lock: a pickup approval/cancel or another admin may have just acted
+    const [locked] = await lockRmasForUpdate([rma.id], client);
+    if (locked?.status !== RMA_STATUS.APPROVED) {
+      const error = new Error(`RMA ${rma.rma_number} is no longer approved`);
+      error.statusCode = 409;
+      throw error;
+    }
+    if (faulty) await registerReplacementUnit(faulty, serial, client);
+    await setRmaResolutionType(rma.id, RMA_RESOLUTION.REPLACEMENT, client);
+    shipment = await shipmentRepo.createManualReplacementShipment(rma.id, serial, client);
+    await shipmentRepo.insertShipmentStatusHistory(shipment.id, SHIPMENT_STATUS.DELIVERED, client);
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    const replacementError = replacementConflict(error);
+    if (replacementError) throw replacementError;
+    throw error;
+  } finally {
+    client.release();
+  }
+
+  logger.info(`Manual replacement recorded for ${rma.rma_number}: ${rma.product_serial} → ${serial}`);
+  return serializeShipment(shipment, rma.rma_number);
 };
 
 // Helper: books the outbound courier — picks up from our fixed warehouse

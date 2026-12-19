@@ -9,6 +9,7 @@ import {
   getMyShipments,
   trackShipmentByNumber,
   retryOutboundShipment,
+  recordManualReplacement,
 } from "./shipment.service.js";
 import {
   getPickupQueueByDealer,
@@ -24,6 +25,17 @@ export const getAllShipmentsController = async (req, res, next) => {
     const { status, direction } = req.query;
     const shipments = await getAllShipments(status, direction, parsePaging(req.query));
     successResponse(res, shipments, "Shipments fetched successfully");
+  } catch (error) {
+    next(error);
+  }
+};
+
+// POST /api/admin/shipments/:rma_id/manual-replacement  { replacement_serial }
+// A replacement charger already sent outside the system — recorded as a delivered parcel
+export const recordManualReplacementController = async (req, res, next) => {
+  try {
+    const shipment = await recordManualReplacement(req.params.rma_id, req.body?.replacement_serial);
+    successResponse(res, shipment, "Replacement recorded", 201);
   } catch (error) {
     next(error);
   }

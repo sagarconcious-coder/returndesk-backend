@@ -14,6 +14,7 @@ import {
   cancelPickupForShipmentController,
   shiprocketWebhookController,
   updateShipmentController,
+  recordManualReplacementController,
 } from "./shipment.controller.js";
 import { webhookLimiter } from "../../common/middleware/rateLimit.middleware.js";
 
@@ -63,6 +64,14 @@ router.post(
   authenticate,
   requireAdmin,
   cancelPickupForShipmentController,
+);
+
+///////////////////////////////////// 1d) record a replacement charger sent outside the system
+router.post(
+  "/:rma_id/manual-replacement",
+  authenticate,
+  requireAdmin,
+  recordManualReplacementController,
 );
 
 ////////////////////////////////////// 2) Create Shipment endpoint
