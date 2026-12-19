@@ -31,6 +31,7 @@ export const createRmaController = async (req, res, next) => {
       pickup_city,
       pickup_state,
       pickup_pincode,
+      pickup_phone,
     } = req.body;
     const rma = await createRma(dealer_id, {
       product_serial,
@@ -42,6 +43,7 @@ export const createRmaController = async (req, res, next) => {
       pickup_city,
       pickup_state,
       pickup_pincode,
+      pickup_phone,
     });
     successResponse(res, rma, "RMA created successfully", 201);
   } catch (error) {

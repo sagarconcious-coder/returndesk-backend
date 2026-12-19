@@ -49,6 +49,7 @@ export const rmaSchema = {
     pickup_city: { type: "VARCHAR(100)" },
     pickup_state: { type: "VARCHAR(100)" },
     pickup_pincode: { type: "VARCHAR(10)" },
+    pickup_phone: { type: "VARCHAR(15)" },
     created_at: { type: "TIMESTAMPTZ", default: "NOW()" },
     updated_at: { type: "TIMESTAMPTZ", default: "NOW()" },
   },

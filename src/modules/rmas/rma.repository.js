@@ -15,14 +15,16 @@ export const createRma = async (data, client = pool) => {
     pickup_city,
     pickup_state,
     pickup_pincode,
+    pickup_phone,
   } = data;
   const result = await client.query(
     `INSERT INTO rmas (
        dealer_id, product_serial, product_name, issue_type,
        issue_description, warranty_status, warranty_expiry,
-       pickup_same_as_profile, pickup_address_line1, pickup_city, pickup_state, pickup_pincode
+       pickup_same_as_profile, pickup_address_line1, pickup_city, pickup_state, pickup_pincode,
+       pickup_phone
      )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *`,
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING *`,
     [
       dealer_id,
       product_serial,
@@ -36,6 +38,7 @@ export const createRma = async (data, client = pool) => {
       pickup_city ?? null,
       pickup_state ?? null,
       pickup_pincode ?? null,
+      pickup_phone ?? null,
     ],
   );
   return result.rows[0];

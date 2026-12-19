@@ -33,7 +33,7 @@ import { getShipmentsByRmaIdWithHistory } from "../shipments/shipment.service.js
 import { getRepairsByRmaIds } from "../repairs/repair.repository.js";
 import { getShipmentsByRmaIds } from "../shipments/shipment.repository.js";
 import { resolvePickupAddress } from "../shipments/shipment-address.helper.js";
-import { assertValidAddress, addressProblems } from "../../common/utils/address.util.js";
+import { assertValidAddress, addressProblems, normalizeIndianMobile } from "../../common/utils/address.util.js";
 
 import { serializeRmaDetail, serializeRmaSummary, deriveStatusLabel, MAX_ATTACHMENTS } from "./rma.serializer.js";
 
@@ -62,6 +62,7 @@ export const createRma = async (dealer_id, rmaData) => {
     pickup_city,
     pickup_state,
     pickup_pincode,
+    pickup_phone,
   } = rmaData;
   ////////////////// 1. Verify dealer exists and is ACTIVE
   const dealer = await getDealerById(dealer_id);
@@ -102,18 +103,25 @@ export const createRma = async (dealer_id, rmaData) => {
     throw error;
   }
 
-  ///////////////// 3. If dealer opted for a custom pickup address, require all 4 fields
+  ///////////////// 3. If dealer opted for a custom pickup address, require all 5 fields — the phone is
+  ///////////////// the contact at that address (e.g. another shop), whom the courier calls for the pickup
   if (!pickup_same_as_profile) {
-    if (!pickup_address_line1 || !pickup_city || !pickup_state || !pickup_pincode) {
+    if (!pickup_address_line1 || !pickup_city || !pickup_state || !pickup_pincode || !pickup_phone) {
       const error = new Error(
-        "pickup_address_line1, pickup_city, pickup_state and pickup_pincode are required when pickup_same_as_profile is false",
+        "pickup_address_line1, pickup_city, pickup_state, pickup_pincode and pickup_phone are required when pickup_same_as_profile is false",
       );
       error.statusCode = 400;
       throw error;
     }
     assertValidAddress(
-      { address_line1: pickup_address_line1, city: pickup_city, state: pickup_state, pincode: pickup_pincode },
-      { fields: ["address_line1", "city", "state", "pincode"], label: "pickup" },
+      {
+        address_line1: pickup_address_line1,
+        city: pickup_city,
+        state: pickup_state,
+        pincode: pickup_pincode,
+        phone: pickup_phone,
+      },
+      { fields: ["address_line1", "city", "state", "pincode", "phone"], label: "pickup" },
     );
   }
 
@@ -160,6 +168,7 @@ export const createRma = async (dealer_id, rmaData) => {
         pickup_city: pickup_same_as_profile ? null : pickup_city,
         pickup_state: pickup_same_as_profile ? null : pickup_state,
         pickup_pincode: pickup_same_as_profile ? null : pickup_pincode,
+        pickup_phone: pickup_same_as_profile ? null : normalizeIndianMobile(pickup_phone),
       },
       client,
     );

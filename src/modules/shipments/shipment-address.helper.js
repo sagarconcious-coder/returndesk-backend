@@ -21,7 +21,7 @@ export const resolvePickupAddress = (dealer, rma) =>
         state: rma.pickup_state,
         pincode: rma.pickup_pincode,
         name: dealer.full_name,
-        phone: dealer.mobile,
+        phone: rma.pickup_phone || dealer.mobile, // contact at that address; older RMAs fall back to the dealer
         email: dealer.email,
       };
 
@@ -77,7 +77,7 @@ export const assertShippableAddress = (address, { source }) => {
   if (problems.length) {
     const fix = {
       profile: "Ask the dealer to correct their profile address/phone, then retry.",
-      rma: "This RMA's custom pickup address is incomplete; the dealer's phone comes from their profile.",
+      rma: "This RMA's custom pickup address or contact phone is incomplete (RMAs without a contact phone use the dealer's profile mobile).",
       return: "Edit the return address (or the dealer's profile) and retry.",
     }[source];
     const error = new Error(`Address can't be used for shipping: ${problems.join("; ")}. ${fix}`);
