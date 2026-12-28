@@ -50,6 +50,8 @@ export const rmaSchema = {
     pickup_state: { type: "VARCHAR(100)" },
     pickup_pincode: { type: "VARCHAR(10)" },
     pickup_phone: { type: "VARCHAR(15)" },
+    // set when an admin raised the RMA on the dealer's behalf (NULL = raised by the dealer)
+    created_by_admin_id: { type: "UUID" },
     created_at: { type: "TIMESTAMPTZ", default: "NOW()" },
     updated_at: { type: "TIMESTAMPTZ", default: "NOW()" },
   },

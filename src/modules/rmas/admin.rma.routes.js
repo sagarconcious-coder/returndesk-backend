@@ -8,11 +8,13 @@ import {
   getAdminRmaByIdController,
   approveRmaController,
   rejectRmaController,
+  adminCreateRmaController,
 } from "./rma.controller.js";
 // Admin routes — require valid JWT
 const router = express.Router();
 
 router.get("/", authenticate, requireAdmin, getAllRmasController);
+router.post("/", authenticate, requireAdmin, adminCreateRmaController);
 router.get("/:id", authenticate, requireAdmin, getAdminRmaByIdController);
 router.put("/:id/approve", authenticate, requireAdmin, approveRmaController);
 router.put("/:id/reject", authenticate, requireAdmin, rejectRmaController);

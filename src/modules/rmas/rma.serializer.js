@@ -162,13 +162,15 @@ const serializeAttachment = (attachment) => ({
 
 // Builds a synthetic status_history timeline from RMA/repair/shipment timestamps —
 // there's no dedicated audit-log table, so this is derived from the state that exists
-const buildStatusHistory = (rma, repair, shipments) => {
+const buildStatusHistory = (rma, repair, shipments, created_by_admin = null) => {
   const history = [
     {
       at: rma.created_at,
       status: "Submitted",
-      description: "RMA submitted by dealer",
-      by: "Dealer",
+      description: created_by_admin
+        ? `RMA raised by ${created_by_admin.name} (admin) on the dealer's behalf`
+        : "RMA submitted by dealer",
+      by: created_by_admin ? "Admin" : "Dealer",
     },
   ];
 
@@ -295,7 +297,7 @@ export const MAX_ATTACHMENTS = 5;
 // Serializes a full RMA detail response, embedding repair/shipments/attachments
 export const serializeRmaDetail = (
   rma,
-  { repair, shipments, attachments, pickup_address },
+  { repair, shipments, attachments, pickup_address, created_by_admin = null },
 ) => ({
   rma_number: rma.rma_number,
   status: deriveStatusLabel(rma, repair, shipments),
@@ -326,7 +328,9 @@ export const serializeRmaDetail = (
   attachments_remaining: Math.max(MAX_ATTACHMENTS - attachments.length, 0),
   created_at: formatDate(rma.created_at),
   updated_at: formatDate(rma.updated_at),
-  status_history: buildStatusHistory(rma, repair, shipments),
+  // { name } of the admin who raised it on the dealer's behalf, or null (raised by the dealer)
+  created_by_admin,
+  status_history: buildStatusHistory(rma, repair, shipments, created_by_admin),
   shipments: shipments.map((s) => serializeShipment(s, rma.rma_number)),
   attachments: attachments.map(serializeAttachment),
   repair: repair ? serializeRepair(repair) : null,
