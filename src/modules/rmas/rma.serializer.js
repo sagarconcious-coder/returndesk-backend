@@ -40,6 +40,12 @@ const replacementStatusLabel = (shipments) => {
   return "Replacement Dispatched";
 };
 
+// Which part of the journey a status-history entry belongs to: everything up to and
+// including the repair at Aeidth (RMA steps, faulty-unit pickup, repair) is TO_SERVICE_CENTER;
+// the repaired unit / replacement travelling back is TO_DEALER. Dealers receive these values,
+// so they don't name Aeidth.
+export const HISTORY_LEG = { TO_SERVICE_CENTER: "TO_SERVICE_CENTER", TO_DEALER: "TO_DEALER" };
+
 // Frontend-facing status labels, derived from RMA + repair + shipment state
 // (the frontend was built against a richer status vocabulary than the raw RMA_STATUS enum)
 export const deriveStatusLabel = (rma, repair, shipments) => {
@@ -171,6 +177,7 @@ const buildStatusHistory = (rma, repair, shipments, created_by_admin = null) => 
         ? `RMA raised by ${created_by_admin.name} (admin) on the dealer's behalf`
         : "RMA submitted by dealer",
       by: created_by_admin ? "Admin" : "Dealer",
+      leg: HISTORY_LEG.TO_SERVICE_CENTER,
     },
   ];
 
@@ -186,6 +193,7 @@ const buildStatusHistory = (rma, repair, shipments, created_by_admin = null) => 
           ? "RMA approved"
           : `RMA rejected${rma.rejection_reason ? `: ${rma.rejection_reason}` : ""}`,
       by: "Admin",
+      leg: HISTORY_LEG.TO_SERVICE_CENTER,
     });
   }
 
@@ -195,6 +203,7 @@ const buildStatusHistory = (rma, repair, shipments, created_by_admin = null) => 
       status: "Cancelled",
       description: `RMA cancelled by dealer${rma.cancellation_reason ? `: ${rma.cancellation_reason}` : ""}`,
       by: "Dealer",
+      leg: HISTORY_LEG.TO_SERVICE_CENTER,
     });
   }
 
@@ -203,6 +212,7 @@ const buildStatusHistory = (rma, repair, shipments, created_by_admin = null) => 
       shipment.direction === SHIPMENT_DIRECTION.INBOUND
         ? isReplacement(rma) ? "Faulty unit" : "Inbound"
         : isReplacement(rma) ? `Replacement (${shipment.item_serial})` : "Outbound";
+    const shipmentLeg = shipment.direction === SHIPMENT_DIRECTION.INBOUND ? HISTORY_LEG.TO_SERVICE_CENTER : HISTORY_LEG.TO_DEALER;
     if (shipment.status_history?.length) {
       for (const entry of shipment.status_history) {
         history.push({
@@ -210,6 +220,7 @@ const buildStatusHistory = (rma, repair, shipments, created_by_admin = null) => 
           status: shipmentStatusLabel(entry.status),
           description: `${leg} shipment: ${shipmentStatusLabel(entry.status)}`,
           by: "System",
+          leg: shipmentLeg,
         });
       }
     } else {
@@ -220,6 +231,7 @@ const buildStatusHistory = (rma, repair, shipments, created_by_admin = null) => 
           status: "Shipped",
           description: `${leg} shipment picked up`,
           by: "System",
+          leg: shipmentLeg,
         });
       }
       if (shipment.delivered_at) {
@@ -228,6 +240,7 @@ const buildStatusHistory = (rma, repair, shipments, created_by_admin = null) => 
           status: "Delivered",
           description: `${leg} shipment delivered`,
           by: "System",
+          leg: shipmentLeg,
         });
       }
     }
@@ -239,6 +252,7 @@ const buildStatusHistory = (rma, repair, shipments, created_by_admin = null) => 
       status: "Under Repair",
       description: `Repair started${repair.technician_name ? ` by ${repair.technician_name}` : ""}`,
       by: "Admin",
+      leg: HISTORY_LEG.TO_SERVICE_CENTER,
     });
   }
   if (repair?.completed_at) {
@@ -250,6 +264,7 @@ const buildStatusHistory = (rma, repair, shipments, created_by_admin = null) => 
           : "Repair Completed",
       description: repair.repair_notes || "",
       by: "Admin",
+      leg: HISTORY_LEG.TO_SERVICE_CENTER,
     });
   }
 
