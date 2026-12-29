@@ -7,17 +7,24 @@ const jsonHandler = (req, res, _next, options) => {
   });
 };
 
-// Login endpoints (dealer + admin): 10 attempts per 15 minutes per IP.
-// Generous enough for a real user mistyping a password a few times, tight
-// enough to make credential-stuffing/brute-force impractical.
-export const loginLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 10,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: "Too many login attempts — please try again later",
-  handler: jsonHandler,
-});
+// Login endpoints: 10 failed attempts per 15 minutes per IP. Successful logins
+// don't count. Generous enough for a real user mistyping a password a few times,
+// tight enough to make credential-stuffing/brute-force impractical.
+// Each call makes its own limiter with its own counter, so admin and dealer
+// logins from the same IP don't use up each other's attempts.
+const createLoginLimiter = () =>
+  rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 10,
+    skipSuccessfulRequests: true,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: "Too many login attempts — please try again later",
+    handler: jsonHandler,
+  });
+
+export const adminLoginLimiter = createLoginLimiter();
+export const dealerLoginLimiter = createLoginLimiter();
 
 // Registration submit: 10 per hour per IP (it needs a fresh OTP token anyway).
 export const registerLimiter = rateLimit({

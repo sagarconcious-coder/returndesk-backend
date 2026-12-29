@@ -19,7 +19,7 @@ import {
   requireSuperAdmin,
 } from "../../common/middleware/auth.middleware.js";
 import {
-  loginLimiter,
+  adminLoginLimiter,
   otpRequestLimiter,
   otpVerifyLimiter,
 } from "../../common/middleware/rateLimit.middleware.js";
@@ -27,7 +27,7 @@ import {
 const router = express.Router();
 
 //////////// Login Admin
-router.post("/login", loginLimiter, loginAdminController);
+router.post("/login", adminLoginLimiter, loginAdminController);
 router.post("/forgot-password", otpRequestLimiter, forgotAdminPasswordController);
 router.post("/reset-password", otpVerifyLimiter, resetAdminPasswordController);
 router.post("/profile/change-password", authenticate, requireAdmin, changeAdminPasswordController);

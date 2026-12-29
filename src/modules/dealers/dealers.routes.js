@@ -28,7 +28,7 @@ import {
   requireDealer,
 } from "../../common/middleware/auth.middleware.js";
 import {
-  loginLimiter,
+  dealerLoginLimiter,
   otpRequestLimiter,
   otpVerifyLimiter,
   registerLimiter,
@@ -42,7 +42,7 @@ const router = express.Router();
 router.post("/request-otp", otpRequestLimiter, requestOtpController);
 router.post("/verify-otp", otpVerifyLimiter, verifyOtpController);
 router.post("/register", registerLimiter, registerDealerController);
-router.post("/login", loginLimiter, loginDealerController);
+router.post("/login", dealerLoginLimiter, loginDealerController);
 router.post("/forgot-password", otpRequestLimiter, forgotPasswordController);
 router.post("/reset-password", otpVerifyLimiter, resetPasswordController);
 //////////////////////////////////////////////////////////////// 2)  Dealer routes - require valid JWT + dealer role
