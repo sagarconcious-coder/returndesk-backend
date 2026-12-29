@@ -84,14 +84,32 @@ export const getRmaByIdOrNumber = async (identifier) => {
   return UUID_RE.test(identifier) ? getRmaById(identifier) : getRmaByNumber(identifier);
 };
 
-export const getRmasByDealerId = async (dealer_id, status = null, paging) => {
-  let query = `SELECT * FROM rmas WHERE dealer_id = $1`;
+// List search: part of a charger serial, RMA number, tracking number or replacement serial,
+// any case. withDealer (admin list, needs dealers joined as d) adds the dealer's name and
+// mobile and the pickup contact. % _ \ in the text are matched literally.
+const searchSql = (params, search, { withDealer = false } = {}) => {
+  params.push(`%${search.replace(/[\\%_]/g, "\\$&")}%`);
+  const p = `$${params.length}`;
+  const dealerSql = withDealer
+    ? `OR d.business_name ILIKE ${p} OR d.full_name ILIKE ${p} OR d.mobile ILIKE ${p} OR r.pickup_phone ILIKE ${p}`
+    : "";
+  return `(r.product_serial ILIKE ${p} OR r.rma_number ILIKE ${p} ${dealerSql}
+    OR EXISTS (
+      SELECT 1 FROM rma_shipments s
+       WHERE s.rma_id = r.id
+         AND (s.tracking_number ILIKE ${p}
+              OR (s.direction = 'OUTBOUND' AND s.status <> 'CANCELLED' AND s.item_serial ILIKE ${p}))))`;
+};
+
+export const getRmasByDealerId = async (dealer_id, status = null, paging, search = null) => {
+  let query = `SELECT r.* FROM rmas r WHERE r.dealer_id = $1`;
   const params = [dealer_id];
   if (status) {
-    query += ` AND status = $2`;
+    query += ` AND r.status = $2`;
     params.push(status);
   }
-  query += ` ORDER BY created_at DESC`;
+  if (search) query += ` AND ${searchSql(params, search)}`;
+  query += ` ORDER BY r.created_at DESC`;
   query += pagingSql(params, paging);
   const result = await pool.query(query, params);
   return result.rows;
@@ -105,7 +123,7 @@ export const getRecentRmasByDealerId = async (dealer_id, limit) => {
   return result.rows;
 };
 
-export const getAllRmas = async (status = null, dealer_id = null, paging) => {
+export const getAllRmas = async (status = null, dealer_id = null, paging, search = null) => {
   const params = [];
   const conditions = [];
 
@@ -117,8 +135,9 @@ export const getAllRmas = async (status = null, dealer_id = null, paging) => {
     params.push(dealer_id);
     conditions.push(`r.dealer_id = $${params.length}`);
   }
+  if (search) conditions.push(searchSql(params, search, { withDealer: true }));
   // dealer_mobile: the courier's contact when the RMA has no pickup_phone of its own
-  let query = `SELECT r.*, d.mobile AS dealer_mobile FROM rmas r JOIN dealers d ON d.id = r.dealer_id`;
+  let query = `SELECT r.*, d.mobile AS dealer_mobile, d.business_name AS dealer_name FROM rmas r JOIN dealers d ON d.id = r.dealer_id`;
   if (conditions.length) {
     query += ` WHERE ${conditions.join(" AND ")}`;
   }

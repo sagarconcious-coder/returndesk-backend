@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { deriveStatusLabel, isFaultyPickupCancelled, serializeRmaDetail, serializeShipment } from "../src/modules/rmas/rma.serializer.js";
+import { deriveStatusLabel, isFaultyPickupCancelled, serializeRmaDetail, serializeRmaSummary, serializeShipment } from "../src/modules/rmas/rma.serializer.js";
 
 const approved = (resolution_type = "REPAIR") => ({ status: "APPROVED", resolution_type });
 const inbound = (status) => ({ direction: "INBOUND", status });
@@ -101,4 +101,9 @@ test("courier_update: shown only when it adds something to our status", () => {
   assert.equal(update("IN_TRANSIT", "In  Transit"), null);
   assert.equal(update("DELIVERED", "OUT FOR DELIVERY"), null);
   assert.equal(update("SCHEDULED", null), null);
+});
+
+test("summary: dealer_name only when the query supplies it (admin list)", () => {
+  assert.equal(serializeRmaSummary({ ...approved(), dealer_name: "Sharma Motors" }, null, []).dealer_name, "Sharma Motors");
+  assert.equal(serializeRmaSummary(approved(), null, []).dealer_name, null);
 });

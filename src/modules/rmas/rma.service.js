@@ -307,17 +307,17 @@ export const getRmaById = async (id, requesting_dealer_id = null) => {
   return rma;
 };
 
-// C) getRmasByDealerId(dealer_id, status)
+// C) getRmasByDealerId(dealer_id, status, paging, search)
 // → returns a dealer's RMAs as list-view summaries (frontend-facing field names + derived status)
-export const getRmasByDealerId = async (dealer_id, status = null, paging) => {
-  const rmas = await getRmasByDealerIdFromRepo(dealer_id, status, paging);
+export const getRmasByDealerId = async (dealer_id, status = null, paging, search = null) => {
+  const rmas = await getRmasByDealerIdFromRepo(dealer_id, status, paging, search);
   return serializeRmasForList(rmas);
 };
 
-// D) getAllRmas(status,dealer_id)
+// D) getAllRmas(status, dealer_id, paging, search)
 // → admin: returns all RMAs as list-view summaries, optionally filtered by status and/or dealer_id
-export const getAllRmas = async (status = null, dealer_id = null, paging) => {
-  const rmas = await getAllRmasFromRepo(status, dealer_id, paging);
+export const getAllRmas = async (status = null, dealer_id = null, paging, search = null) => {
+  const rmas = await getAllRmasFromRepo(status, dealer_id, paging, search);
   return serializeRmasForList(rmas);
 };
 

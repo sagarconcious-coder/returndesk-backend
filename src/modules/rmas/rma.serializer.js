@@ -320,6 +320,7 @@ export const serializeRmaSummary = (rma, repair, shipments) => {
     // Number the courier calls for the pickup: the contact entered with a different pickup
     // address, else the dealer's mobile (dealer_mobile is only joined in by the admin list)
     contact_mobile: rma.pickup_phone || rma.dealer_mobile || null,
+    dealer_name: rma.dealer_name || null, // admin list only, like dealer_mobile
     created_at: formatDate(rma.created_at),
     needs_pickup_retry: !!needsPickupRetry,
     inbound_shipment_id: needsPickupRetry ? inbound.id : null,

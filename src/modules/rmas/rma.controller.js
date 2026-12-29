@@ -14,6 +14,7 @@ import {
   cancelRma,
   addRmaAttachments,
 } from "./rma.service.js";
+import { optionalText } from "../../common/utils/validation.util.js";
 import { getShipmentsByRmaId } from "../shipments/shipment.service.js";
 import { getRepairByRmaId } from "../repairs/repair.service.js";
 
@@ -184,20 +185,22 @@ export const getRmasByDealerIdController = async (req, res, next) => {
   try {
     const { status } = req.query;
     const dealer_id = req.user.dealer_id;
-    const rmas = await getRmasByDealerId(dealer_id, status, parsePaging(req.query));
+    const search = optionalText(req.query.search, "search", 100);
+    const rmas = await getRmasByDealerId(dealer_id, status, parsePaging(req.query), search);
     successResponse(res, rmas, "RMAs fetched successfully");
   } catch (error) {
     next(error);
   }
 };
 
-// GET /api/admin/rmas?status=PENDING&dealer_id=xyz&limit=&offset=
+// GET /api/admin/rmas?status=PENDING&dealer_id=xyz&search=&limit=&offset=
 export const getAllRmasController = async (req, res, next) => {
   try {
     const { status } = req.query;
     const dealerId = req.query.dealer_id || req.query.dealerId; // frontend sends dealer_id
 
-    const rmas = await getAllRmas(status, dealerId, parsePaging(req.query));
+    const search = optionalText(req.query.search, "search", 100);
+    const rmas = await getAllRmas(status, dealerId, parsePaging(req.query), search);
     successResponse(res, rmas, "RMAs fetched successfully");
   } catch (error) {
     next(error);
