@@ -1,7 +1,7 @@
 import "dotenv/config";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { canTransition, CANCELLABLE_STATUSES } from "../src/modules/shipments/shipment-status.js";
+import { canTransition, isBehind, CANCELLABLE_STATUSES } from "../src/modules/shipments/shipment-status.js";
 import { parsePaging } from "../src/common/utils/paging.util.js";
 import { normalizeEmail, isValidEmail } from "../src/common/utils/validation.util.js";
 
@@ -17,6 +17,14 @@ test("shipments never move backwards or out of a final state", () => {
   assert.equal(canTransition("DELIVERED", "IN_TRANSIT"), false);
   assert.equal(canTransition("CANCELLED", "SCHEDULED"), false);
   assert.equal(canTransition("DELIVERED", "CANCELLED"), false);
+});
+
+test("isBehind: only a late update for an earlier step", () => {
+  assert.equal(isBehind("IN_TRANSIT", "SCHEDULED"), true);
+  assert.equal(isBehind("SCHEDULED", "SCHEDULED"), false);
+  assert.equal(isBehind("SCHEDULED", "PICKED_UP"), false);
+  assert.equal(isBehind("SCHEDULED", undefined), false); // unmapped, e.g. "PICKUP EXCEPTION"
+  assert.equal(isBehind("DELIVERED", "FAILED_DELIVERY"), false);
 });
 
 test("same status is a no-op, not an error (duplicate webhooks)", () => {

@@ -33,7 +33,13 @@ import {
   cancelOrder as cancelShiprocketOrder,
   describeShiprocketError,
 } from "../../common/services/shiprocket.service.js";
-import { applyShipmentUpdate, CANCELLABLE_STATUSES } from "./shipment-status.js";
+import {
+  applyShipmentUpdate,
+  isBehind,
+  recordOutForPickup,
+  CANCELLABLE_STATUSES,
+  OUT_FOR_PICKUP,
+} from "./shipment-status.js";
 import { bookCourier } from "./courier-booking.helper.js";
 import logger from "../../config/logger.js";
 import pool from "../../config/db.js";
@@ -411,9 +417,13 @@ export const handleShiprocketTrackingWebhook = async (payload) => {
     return { handled: false, reason: "shipment_not_found" };
   }
 
-  if (rawStatus) await setShipmentCourierStatus(shipment.id, rawStatus);
-
   const mappedStatus = SHIPROCKET_STATUS_MAP[shiprocketStatus];
+  // The wording is shown to admins and dealers, so a late update for an earlier step
+  // must not replace the newer one
+  if (rawStatus && !isBehind(shipment.status, mappedStatus)) {
+    await setShipmentCourierStatus(shipment.id, rawStatus);
+  }
+
   if (!mappedStatus) {
     logger.info(`Shiprocket webhook for AWB ${awb_code}: unmapped status "${rawStatus}" — recorded only`);
     return { handled: false, reason: "unmapped_status" };
@@ -421,6 +431,7 @@ export const handleShiprocketTrackingWebhook = async (payload) => {
 
   try {
     await applyShipmentUpdate(shipment.id, { status: mappedStatus });
+    if (shiprocketStatus === OUT_FOR_PICKUP) await recordOutForPickup(shipment.id);
   } catch (error) {
     if (error.statusCode === 409) {
       // Out-of-order or stale courier update (e.g. "IN TRANSIT" arriving after

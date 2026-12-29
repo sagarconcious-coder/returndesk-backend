@@ -119,6 +119,24 @@ const shipmentStatusLabel = (status) => {
   return map[status] || status;
 };
 
+// Courier wording for display: "OUT FOR PICKUP" → "Out for Pickup"
+const courierLabel = (text) =>
+  text
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .replace(/\b(?!for\b|at\b)[a-z]/g, (c) => c.toUpperCase())
+    .replace(/\bRto\b/, "RTO");
+
+// The courier's latest wording, only when it says more than our own status does
+// (null once delivered / cancelled, or when both read the same)
+const courierUpdate = (shipment) => {
+  if (!shipment.courier_status) return null;
+  if ([SHIPMENT_STATUS.DELIVERED, SHIPMENT_STATUS.CANCELLED].includes(shipment.status)) return null;
+  const label = courierLabel(shipment.courier_status);
+  return label.toLowerCase() === shipmentStatusLabel(shipment.status).toLowerCase() ? null : label;
+};
+
 // Serializes a shipment row into the shape the frontend's shipments/tracking UI expects
 export const serializeShipment = (shipment, rma_number) => ({
   id: shipment.id,
@@ -136,6 +154,7 @@ export const serializeShipment = (shipment, rma_number) => ({
   awb_code: shipment.awb_code,
   pickup_error: shipment.pickup_error,
   courier_status: shipment.courier_status || null, // raw courier wording, e.g. "RTO INITIATED"
+  courier_update: courierUpdate(shipment), // the same, worded for display, or null
   pickup_scheduled_for: shipment.pickup_scheduled_for || null,
   // NOT_SHIPPED = the courier booking (order → AWB → pickup) hasn't completed yet
   needs_pickup_retry: shipment.status === SHIPMENT_STATUS.NOT_SHIPPED,
@@ -215,10 +234,12 @@ const buildStatusHistory = (rma, repair, shipments, created_by_admin = null) => 
     const shipmentLeg = shipment.direction === SHIPMENT_DIRECTION.INBOUND ? HISTORY_LEG.TO_SERVICE_CENTER : HISTORY_LEG.TO_DEALER;
     if (shipment.status_history?.length) {
       for (const entry of shipment.status_history) {
+        // courier_status: a courier update that left our status unchanged, e.g. "OUT FOR PICKUP"
+        const label = entry.courier_status ? courierLabel(entry.courier_status) : shipmentStatusLabel(entry.status);
         history.push({
           at: entry.created_at,
-          status: shipmentStatusLabel(entry.status),
-          description: `${leg} shipment: ${shipmentStatusLabel(entry.status)}`,
+          status: label,
+          description: `${leg} shipment: ${label}`,
           by: "System",
           leg: shipmentLeg,
         });

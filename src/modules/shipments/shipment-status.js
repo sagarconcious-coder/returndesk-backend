@@ -36,6 +36,29 @@ export const canTransition = (from, to) => {
   return RANK[to] > RANK[from];
 };
 
+// isBehind(current, to) → the update is for an earlier step of the journey (a late webhook)
+export const isBehind = (current, to) => RANK[to] < RANK[current];
+
+// recordOutForPickup(id) → adds "Out for Pickup" to the history while the pickup is pending.
+// Locks the row so two copies of the same webhook can't both add it.
+export const OUT_FOR_PICKUP = "OUT FOR PICKUP";
+export const recordOutForPickup = async (id) => {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const shipment = await shipmentRepo.lockShipmentById(id, client);
+    if (shipment?.status === S.SCHEDULED) {
+      await shipmentRepo.insertCourierEvent(id, shipment.status, OUT_FOR_PICKUP, client);
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+};
+
 // applyShipmentUpdate(id, fields, { clearPickupError })
 // → the single place a shipment's status changes (admin edits, webhooks, pickup
 //   booking, cancellation). Locks the row, checks the transition against the

@@ -266,10 +266,25 @@ export const insertShipmentStatusHistory = async (shipment_id, status, client = 
   );
 };
 
+//////////////////////////////////////// 4b-2b) RECORD a courier update that leaves our status unchanged (e.g. "OUT FOR PICKUP")
+// Skipped if the same update was recorded in the last 6 hours: Shiprocket repeats webhooks,
+// but a second pickup attempt the next day is a new entry. Call with the shipment row locked.
+export const insertCourierEvent = async (shipment_id, status, courier_status, client = pool) => {
+  await client.query(
+    `INSERT INTO shipment_status_history (shipment_id, status, courier_status)
+     SELECT $1::uuid, $2::varchar, $3::varchar
+      WHERE NOT EXISTS (
+        SELECT 1 FROM shipment_status_history
+         WHERE shipment_id = $1::uuid AND courier_status = $3::varchar
+           AND created_at > NOW() - INTERVAL '6 hours')`,
+    [shipment_id, status, courier_status],
+  );
+};
+
 //////////////////////////////////////// 4b-3) GET the full status history timeline for a shipment
 export const getShipmentStatusHistory = async (shipment_id) => {
   const result = await pool.query(
-    `SELECT status, created_at FROM shipment_status_history WHERE shipment_id = $1 ORDER BY created_at ASC`,
+    `SELECT status, courier_status, created_at FROM shipment_status_history WHERE shipment_id = $1 ORDER BY created_at ASC`,
     [shipment_id],
   );
   return result.rows;

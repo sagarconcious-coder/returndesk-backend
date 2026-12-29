@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { deriveStatusLabel, isFaultyPickupCancelled } from "../src/modules/rmas/rma.serializer.js";
+import { deriveStatusLabel, isFaultyPickupCancelled, serializeRmaDetail, serializeShipment } from "../src/modules/rmas/rma.serializer.js";
 
 const approved = (resolution_type = "REPAIR") => ({ status: "APPROVED", resolution_type });
 const inbound = (status) => ({ direction: "INBOUND", status });
@@ -69,4 +69,36 @@ test("repair: labels follow pickup → repair → ship back as before", () => {
   assert.equal(deriveStatusLabel(approved(), null, [inbound("SCHEDULED")]), "Pickup Scheduled");
   assert.equal(deriveStatusLabel(approved(), { status: "IN_PROGRESS" }, [inbound("DELIVERED")]), "Under Repair");
   assert.equal(deriveStatusLabel(approved(), { status: "COMPLETED" }, [outbound("DELIVERED"), inbound("DELIVERED")]), "Completed");
+});
+
+// ---- courier updates that don't change our own status ----
+
+const parcel = (status, courier_status, extra = {}) => ({ id: "aaaaaaaa-1", direction: "INBOUND", status, courier_status, ...extra });
+
+test("history shows Out for Pickup as its own step on the way to the service center", () => {
+  const rma = { ...approved("REPLACEMENT"), created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-02T00:00:00Z" };
+  const status_history = [
+    { status: "SCHEDULED", courier_status: null, created_at: "2026-12-28T10:09:30Z" },
+    { status: "SCHEDULED", courier_status: "OUT FOR PICKUP", created_at: "2026-12-29T03:00:17Z" },
+  ];
+  const detail = serializeRmaDetail(rma, {
+    repair: null,
+    attachments: [],
+    shipments: [parcel("SCHEDULED", "OUT FOR PICKUP", { status_history })],
+  });
+  const last = detail.status_history.at(-1);
+  assert.equal(last.status, "Out for Pickup");
+  assert.equal(last.description, "Faulty unit shipment: Out for Pickup");
+  assert.equal(last.leg, "TO_SERVICE_CENTER");
+  assert.equal(detail.status_history.at(-2).status, "Pickup Scheduled");
+});
+
+test("courier_update: shown only when it adds something to our status", () => {
+  const update = (...args) => serializeShipment(parcel(...args)).courier_update;
+  assert.equal(update("SCHEDULED", "OUT FOR PICKUP"), "Out for Pickup");
+  assert.equal(update("SCHEDULED", "PICKUP EXCEPTION"), "Pickup Exception");
+  assert.equal(update("FAILED_DELIVERY", "RTO INITIATED"), "RTO Initiated");
+  assert.equal(update("IN_TRANSIT", "In  Transit"), null);
+  assert.equal(update("DELIVERED", "OUT FOR DELIVERY"), null);
+  assert.equal(update("SCHEDULED", null), null);
 });
