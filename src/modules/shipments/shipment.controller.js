@@ -34,7 +34,13 @@ export const getAllShipmentsController = async (req, res, next) => {
 // A replacement charger already sent outside the system — recorded as a delivered parcel
 export const recordManualReplacementController = async (req, res, next) => {
   try {
-    const shipment = await recordManualReplacement(req.params.rma_id, req.body?.replacement_serial);
+    const { replacement_serial, courier_name, tracking_number, already_delivered } = req.body || {};
+    const shipment = await recordManualReplacement(req.params.rma_id, {
+      replacement_serial,
+      courier_name,
+      tracking_number,
+      already_delivered,
+    });
     successResponse(res, shipment, "Replacement recorded", 201);
   } catch (error) {
     next(error);

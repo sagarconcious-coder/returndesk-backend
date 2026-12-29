@@ -24,6 +24,8 @@ import {
   replacementConflict,
 } from "./replacement.helper.js";
 import pool from "../../config/db.js";
+import { optionalText } from "../../common/utils/validation.util.js";
+import { notifyShipmentUpdated } from "../notifications/notification.service.js";
 
 // A) getAllShipments(status, direction) — admin list view
 export const getAllShipments = async (status, direction, paging) => {
@@ -167,12 +169,17 @@ export const createShipment = async (
   }
 };
 
-// B-2) recordManualReplacement(rma_id, replacement_serial) — admin
-// A replacement charger already sent outside the system (handed over, or dispatched without
-// a booking here). Registers it with the faulty unit's warranty, marks the RMA as resolved
-// by replacement and records it as a delivered outbound shipment — the same trail a
-// replacement sent through the system leaves, so lists, products and labels pick it up.
-export const recordManualReplacement = async (rma_id, replacement_serial) => {
+// B-2) recordManualReplacement(rma_id, { replacement_serial, courier_name, tracking_number, already_delivered }) — admin
+// A replacement charger sent outside the system. Registers it with the faulty unit's warranty,
+// marks the RMA as resolved by replacement and records the outbound shipment — the same trail
+// a replacement sent through the system leaves, so lists, products and labels pick it up.
+//   already_delivered → handed over: recorded as DELIVERED now (carrier "Manual" unless named)
+//   otherwise         → sent with an outside courier (courier_name required, tracking optional):
+//                       recorded as IN_TRANSIT; marked DELIVERED later from the Shipments page
+export const recordManualReplacement = async (
+  rma_id,
+  { replacement_serial, courier_name, tracking_number, already_delivered = false } = {},
+) => {
   const rma = await getRmaByIdOrNumber(rma_id);
   if (!rma) {
     const error = new Error("RMA not found");
@@ -188,6 +195,15 @@ export const recordManualReplacement = async (rma_id, replacement_serial) => {
   const serial = normalizeReplacementSerial(replacement_serial);
   if (!serial) {
     const error = new Error("replacement_serial is required");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const delivered = already_delivered === true || already_delivered === "true";
+  const carrier = optionalText(courier_name, "courier_name", 100);
+  const tracking = optionalText(tracking_number, "tracking_number", 100);
+  if (!delivered && !carrier) {
+    const error = new Error("courier_name is required unless the replacement was already delivered");
     error.statusCode = 400;
     throw error;
   }
@@ -223,8 +239,13 @@ export const recordManualReplacement = async (rma_id, replacement_serial) => {
     }
     if (faulty) await registerReplacementUnit(faulty, serial, client);
     await setRmaResolutionType(rma.id, RMA_RESOLUTION.REPLACEMENT, client);
-    shipment = await shipmentRepo.createManualReplacementShipment(rma.id, serial, client);
-    await shipmentRepo.insertShipmentStatusHistory(shipment.id, SHIPMENT_STATUS.DELIVERED, client);
+    shipment = await shipmentRepo.createManualReplacementShipment(
+      rma.id,
+      serial,
+      { carrier: carrier || "Manual", tracking_number: tracking || null, delivered },
+      client,
+    );
+    await shipmentRepo.insertShipmentStatusHistory(shipment.id, shipment.status, client);
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK");
@@ -235,7 +256,14 @@ export const recordManualReplacement = async (rma_id, replacement_serial) => {
     client.release();
   }
 
-  logger.info(`Manual replacement recorded for ${rma.rma_number}: ${rma.product_serial} → ${serial}`);
+  logger.info(
+    `Manual replacement recorded for ${rma.rma_number}: ${rma.product_serial} → ${serial} (${shipment.status}, ${shipment.carrier})`,
+  );
+  // tell the dealer it's on its way (or delivered) — best-effort, the record is already saved
+  await Promise.resolve()
+    // rma was read before it was switched to REPLACEMENT — the notice must say "replacement (serial)"
+    .then(() => notifyShipmentUpdated({ ...rma, resolution_type: RMA_RESOLUTION.REPLACEMENT }, shipment))
+    .catch((error) => logger.error(`Replacement notification failed for ${rma.rma_number}: ${error.message}`));
   return serializeShipment(shipment, rma.rma_number);
 };
 

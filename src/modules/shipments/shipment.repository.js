@@ -35,16 +35,22 @@ export const createReplacementShipment = async (rma_id, item_serial, client = po
 };
 
 ///////////////////////////////////////////// 0a-2) Record a replacement handed over / dispatched outside the system
-// An OUTBOUND shipment that is already DELIVERED, with no courier booking. Everything that
-// follows replacements (replacement_serial, Replaced by / Replacement for, status labels,
-// the guard on deleting a sent unit) reads it like any other replacement shipment.
-export const createManualReplacementShipment = async (rma_id, item_serial, client = pool) => {
+// An OUTBOUND shipment with no Shiprocket booking: either already DELIVERED (handed over),
+// or IN_TRANSIT with an outside courier, moved to DELIVERED later from the Shipments page.
+// Everything that follows replacements (replacement_serial, Replaced by / Replacement for,
+// status labels, the guard on deleting a sent unit) reads it like any other replacement shipment.
+export const createManualReplacementShipment = async (
+  rma_id,
+  item_serial,
+  { carrier = "Manual", tracking_number = null, delivered = true } = {},
+  client = pool,
+) => {
   const result = await client.query(
     `
-      INSERT INTO rma_shipments (rma_id, direction, carrier, status, item_serial, shipped_at, delivered_at)
-      VALUES ($1, 'OUTBOUND', 'Manual', 'DELIVERED', $2, NOW(), NOW()) RETURNING *
+      INSERT INTO rma_shipments (rma_id, direction, carrier, tracking_number, status, item_serial, shipped_at, delivered_at)
+      VALUES ($1, 'OUTBOUND', $2, $3, $4, $5, NOW(), CASE WHEN $6::boolean THEN NOW() END) RETURNING *
     `,
-    [rma_id, item_serial],
+    [rma_id, carrier, tracking_number, delivered ? "DELIVERED" : "IN_TRANSIT", item_serial, delivered],
   );
   return result.rows[0];
 };
