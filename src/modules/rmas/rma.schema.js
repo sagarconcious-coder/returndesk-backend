@@ -44,6 +44,8 @@ export const rmaSchema = {
       enum: Object.values(RMA_STATUS),
     },
     rejection_reason: { type: "TEXT" },
+    // set once, on approval (updated_at moves with every later change)
+    approved_at: { type: "TIMESTAMPTZ" },
     pickup_same_as_profile: { type: "BOOLEAN", default: true },
     pickup_address_line1: { type: "VARCHAR(255)" },
     pickup_city: { type: "VARCHAR(100)" },

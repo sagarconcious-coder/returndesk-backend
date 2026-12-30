@@ -150,7 +150,8 @@ export const getAllRmas = async (status = null, dealer_id = null, paging, search
 export const updateRmaStatus = async (id, status, rejection_reason = null) => {
   const result = await pool.query(
     `UPDATE rmas
-     SET status = $1, rejection_reason = $2, updated_at = NOW()
+     SET status = $1::varchar, rejection_reason = $2, updated_at = NOW(),
+         approved_at = CASE WHEN $1::varchar = 'APPROVED' THEN NOW() ELSE approved_at END
      WHERE id = $3 AND status = 'PENDING' RETURNING *`,
     [status, rejection_reason, id],
   );

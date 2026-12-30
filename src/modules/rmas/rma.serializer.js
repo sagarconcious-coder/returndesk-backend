@@ -205,7 +205,8 @@ const buildStatusHistory = (rma, repair, shipments, created_by_admin = null) => 
     rma.status === RMA_STATUS.REJECTED
   ) {
     history.push({
-      at: rma.updated_at,
+      // approved_at is NULL only for old RMAs whose approval date couldn't be recovered
+      at: rma.status === RMA_STATUS.APPROVED ? rma.approved_at || rma.updated_at : rma.updated_at,
       status: rma.status === RMA_STATUS.APPROVED ? "Approved" : "Rejected",
       description:
         rma.status === RMA_STATUS.APPROVED
