@@ -395,6 +395,39 @@ const SHIPROCKET_STATUS_MAP = {
   CANCELLED: SHIPMENT_STATUS.CANCELLED,
 };
 
+// The courier's reason for its latest update, from the newest scan's activity text —
+// e.g. { activity: "Pickup Exception - Incomplete Address/vendor Shifted" } →
+// "Incomplete Address/vendor Shifted". The status words themselves are dropped, and a
+// scan that only repeats the status gives null.
+export const courierRemarkFromPayload = (payload, rawStatus) => {
+  const scans = Array.isArray(payload?.scans) ? payload.scans.filter((s) => s && typeof s === "object") : [];
+  const time = (s) => {
+    const t = Date.parse(String(s.date || s.updated_time || "").replace(" ", "T"));
+    return Number.isNaN(t) ? null : t;
+  };
+  // newest by date; scans without a usable date fall back to their order (last = newest)
+  const newest = scans.reduce(
+    (best, s, i) => {
+      const t = time(s);
+      return best === null || (t ?? -Infinity) > (best.t ?? -Infinity) || (t === null && best.t === null && i > best.i)
+        ? { s, t, i }
+        : best;
+    },
+    null,
+  )?.s;
+  let text = String(newest?.activity || payload?.remark || payload?.remarks || "").replace(/\s+/g, " ").trim();
+  if (!text) return null;
+  const norm = (v) => String(v || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const status = norm(rawStatus);
+  // "Pickup Exception - reason" / "PICKUP EXCEPTION: reason" → "reason"
+  if (status && norm(text).startsWith(status)) {
+    const rest = text.replace(/^[^-:–]*?[-:–]\s*/, "");
+    text = rest !== text && norm(rest) ? rest.trim() : "";
+  }
+  if (!text || norm(text) === status) return null;
+  return text.slice(0, 255);
+};
+
 // D) handleShiprocketTrackingWebhook(payload)
 // → called by the webhook route whenever Shiprocket pushes a courier status
 //   update. Looks the shipment up by AWB (Shiprocket doesn't know our
@@ -420,12 +453,15 @@ export const handleShiprocketTrackingWebhook = async (payload) => {
   const mappedStatus = SHIPROCKET_STATUS_MAP[shiprocketStatus];
   // The wording is shown to admins and dealers, so a late update for an earlier step
   // must not replace the newer one
+  const remark = courierRemarkFromPayload(payload, rawStatus);
   if (rawStatus && !isBehind(shipment.status, mappedStatus)) {
-    await setShipmentCourierStatus(shipment.id, rawStatus);
+    await setShipmentCourierStatus(shipment.id, rawStatus, remark);
   }
 
   if (!mappedStatus) {
-    logger.info(`Shiprocket webhook for AWB ${awb_code}: unmapped status "${rawStatus}" — recorded only`);
+    logger.info(
+      `Shiprocket webhook for AWB ${awb_code}: unmapped status "${rawStatus}"${remark ? ` (${remark})` : ""} — recorded only`,
+    );
     return { handled: false, reason: "unmapped_status" };
   }
 

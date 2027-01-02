@@ -312,11 +312,13 @@ export const setShipmentPickupBooked = async (id, { token, scheduled_for }) => {
 };
 
 //////////////////////////////////////// 4e) STORE the latest raw courier status text (from the webhook)
-export const setShipmentCourierStatus = async (id, courier_status) => {
-  await pool.query(`UPDATE rma_shipments SET courier_status = $1, updated_at = NOW() WHERE id = $2`, [
-    String(courier_status).slice(0, 100),
-    id,
-  ]);
+// courier_remark: the reason sent with it (e.g. a pickup exception's), or null — always
+// replaced, so an old reason never sticks to a newer status
+export const setShipmentCourierStatus = async (id, courier_status, courier_remark = null) => {
+  await pool.query(
+    `UPDATE rma_shipments SET courier_status = $1, courier_remark = $2, updated_at = NOW() WHERE id = $3`,
+    [String(courier_status).slice(0, 100), courier_remark ? String(courier_remark).slice(0, 255) : null, id],
+  );
 };
 
 //////////////////////////////////////// Replacement links for a serial

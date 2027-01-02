@@ -137,6 +137,31 @@ const courierUpdate = (shipment) => {
   return label.toLowerCase() === shipmentStatusLabel(shipment.status).toLowerCase() ? null : label;
 };
 
+// A shipment the admin should look at: delivery failed / returning, or the courier reports
+// an exception, undelivered, RTO, lost or damaged parcel (until it's delivered or cancelled)
+const COURIER_PROBLEM = /EXCEPTION|UNDELIVERED|\bRTO\b|LOST|DAMAGED|DESTROYED|FAILED/i;
+const isShipmentProblem = (shipment) =>
+  shipment.status === SHIPMENT_STATUS.FAILED_DELIVERY ||
+  (![SHIPMENT_STATUS.DELIVERED, SHIPMENT_STATUS.CANCELLED].includes(shipment.status) &&
+    COURIER_PROBLEM.test(shipment.courier_status || ""));
+
+// One line per live shipment for the RMA lists: { leg, text, reason, problem } — e.g.
+// { leg: "Pickup", text: "Pickup Exception", reason: "Incomplete Address/vendor Shifted", problem: true }.
+// Nothing once a shipment is delivered or cancelled.
+const courierLines = (rma, shipments) =>
+  [
+    [activeShipment(shipments, SHIPMENT_DIRECTION.INBOUND), "Pickup"],
+    [activeShipment(shipments, SHIPMENT_DIRECTION.OUTBOUND), isReplacement(rma) ? "Replacement" : "Return"],
+  ]
+    .filter(([s]) => s && s.status !== SHIPMENT_STATUS.DELIVERED)
+    .map(([s, leg]) => ({
+      leg,
+      text: courierUpdate(s) || shipmentStatusLabel(s.status),
+      reason: s.courier_remark || null,
+      courier: s.carrier || null,
+      problem: isShipmentProblem(s),
+    }));
+
 // Serializes a shipment row into the shape the frontend's shipments/tracking UI expects
 export const serializeShipment = (shipment, rma_number) => ({
   id: shipment.id,
@@ -155,6 +180,7 @@ export const serializeShipment = (shipment, rma_number) => ({
   pickup_error: shipment.pickup_error,
   courier_status: shipment.courier_status || null, // raw courier wording, e.g. "RTO INITIATED"
   courier_update: courierUpdate(shipment), // the same, worded for display, or null
+  courier_remark: shipment.courier_remark || null, // the courier's reason, e.g. for a pickup exception
   pickup_scheduled_for: shipment.pickup_scheduled_for || null,
   // NOT_SHIPPED = the courier booking (order → AWB → pickup) hasn't completed yet
   needs_pickup_retry: shipment.status === SHIPMENT_STATUS.NOT_SHIPPED,
@@ -326,6 +352,7 @@ export const serializeRmaSummary = (rma, repair, shipments) => {
     needs_pickup_retry: !!needsPickupRetry,
     inbound_shipment_id: needsPickupRetry ? inbound.id : null,
     pickup_error: needsPickupRetry ? inbound.pickup_error : null,
+    courier_updates: courierLines(rma, shipments),
   };
 };
 
